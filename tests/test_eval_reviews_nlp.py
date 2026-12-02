@@ -562,3 +562,132 @@ def test_confirm_gold_standard_rejects_pending(tmp_path):
 
     with pytest.raises(ValueError, match="PENDING_ADJUDICATION"):
         confirm_gold_standard(dis, adjudicator_id="ADJ_01")
+
+
+# ----------------------------------------------------------------
+# Regression & Edge-case tests (Task 8)
+# ----------------------------------------------------------------
+
+def test_confirm_gold_standard_does_not_write_confirmed_on_failure(tmp_path):
+    """
+    Khi file đầu vào có dòng PENDING_ADJUDICATION hoặc lỗi,
+    confirm_gold_standard() không được ghi trạng thái CONFIRMED vào file đích
+    cũng như không được làm hỏng file gốc.
+    """
+    dis = tmp_path / "dis_pending.csv"
+    out = tmp_path / "gold_out.csv"
+    rows = [
+        _make_gold_row(
+            "r1", "Rạp đẹp",
+            "POSITIVE", "POSITIVE", "Khác", "Khác",
+            "POSITIVE", "Khác", "AGREED",
+        ),
+        _make_gold_row(
+            "r2", "Nhân viên chưa nhiệt tình",
+            "NEGATIVE", "NEUTRAL", "Thái độ phục vụ", "Thái độ phục vụ",
+            "", "", "PENDING_ADJUDICATION",
+        ),
+    ]
+    _write_csv(dis, rows)
+    original_content = dis.read_text(encoding="utf-8")
+
+    with pytest.raises(ValueError, match="PENDING_ADJUDICATION"):
+        confirm_gold_standard(dis, output_path=out, adjudicator_id="ADJ_01")
+
+    assert not out.exists(), "Không được tạo file Gold Standard CONFIRMED khi còn dòng PENDING"
+
+    with pytest.raises(ValueError, match="PENDING_ADJUDICATION"):
+        confirm_gold_standard(dis, adjudicator_id="ADJ_01")
+
+    assert dis.read_text(encoding="utf-8") == original_content, (
+        "Không được ghi đè CONFIRMED vào file gốc khi xác nhận thất bại"
+    )
+
+
+def test_empty_annotation_and_gold_standard_files(tmp_path):
+    """Dữ liệu rỗng (chỉ có header) phải trả NOT YET EVALUABLE và không crash."""
+    empty_ann = tmp_path / "empty_ann.csv"
+    pd.DataFrame(columns=[
+        "review_id", "review_text", "human_sentiment",
+        "human_topics", "annotator_id", "annotation_status",
+    ]).to_csv(empty_ann, index=False)
+
+    res_ann = evaluate_ground_truth(csv_path=empty_ann)
+    assert res_ann["status"] == STATUS_NOT_YET_EVALUABLE
+    assert res_ann["n_total"] == 0
+    assert res_ann["n_annotated"] == 0
+
+    empty_gold = tmp_path / "empty_gold.csv"
+    pd.DataFrame(columns=[
+        "review_id", "review_text", "ann1_sentiment", "ann2_sentiment",
+        "ann1_topics", "ann2_topics", "final_sentiment", "final_topics",
+        "adjudication_status", "adjudicator_id", "gold_standard_status",
+    ]).to_csv(empty_gold, index=False)
+
+    res_gold = evaluate_ground_truth(gold_standard_path=empty_gold)
+    assert res_gold["status"] == STATUS_NOT_YET_EVALUABLE
+    assert res_gold["n_total"] == 0
+    assert res_gold["is_official_result"] is False
+
+
+def test_single_sentiment_class_and_undefined_sentiment_kappa(tmp_path):
+    """
+    Khi cả 2 annotator chỉ gán 1 lớp sentiment giống nhau (hằng số),
+    sentiment_cohens_kappa phải trả None (không bịa số) và metric không bị lỗi.
+    """
+    ann1 = tmp_path / "ann1_single.csv"
+    ann2 = tmp_path / "ann2_single.csv"
+    rows1 = [
+        {**VALID_ROW_ANN1, "review_id": "r1", "review_text": "Rạp đẹp lắm"},
+        {**VALID_ROW_ANN1, "review_id": "r2", "review_text": "Âm thanh hay"},
+    ]
+    rows2 = [
+        {**r, "annotator_id": "ANN_02"} for r in rows1
+    ]
+    _write_csv(ann1, rows1)
+    _write_csv(ann2, rows2)
+
+    res = evaluate_ground_truth(csv_path=ann1, annotator2_path=ann2)
+    assert res["inter_annotator_agreement"]["sentiment_cohens_kappa"] is None
+    assert "sentiment" in res
+    assert res["sentiment"]["per_class"]["POSITIVE"]["support"] == 2
+
+
+@pytest.mark.parametrize("leak_col", [
+    "rating",
+    "sentiment_rating",
+    "sentiment_text",
+    "sentiment_final",
+    "pred_sentiment",
+    "pred_topics",
+    "nlp_topics",
+])
+def test_rejects_rating_and_model_leakage_columns(tmp_path, leak_col):
+    """Chặn tuyệt đối các cột rò rỉ rating hoặc kết quả mô hình NLP."""
+    csv = tmp_path / f"leak_{leak_col}.csv"
+    row = {**VALID_ROW_ANN1, leak_col: "dummy"}
+    _write_csv(csv, [row])
+
+    res = evaluate_ground_truth(csv_path=csv)
+    assert res["status"] == STATUS_INVALID_ANNOTATIONS
+    assert res["is_official_result"] is False
+    assert "rò rỉ" in res["reason"]
+
+
+def test_evaluation_does_not_mutate_original_labels(tmp_path):
+    """Quá trình đánh giá không được làm thay đổi nội dung file nhãn gốc."""
+    gold = tmp_path / "gold_immutable.csv"
+    rows = [
+        _make_gold_row(
+            "r1", "Phòng chiếu rất đẹp",
+            "POSITIVE", "POSITIVE", "Phòng chiếu & Âm thanh", "Phòng chiếu & Âm thanh",
+            "POSITIVE", "Phòng chiếu & Âm thanh",
+            "AGREED", gold_status="CONFIRMED",
+        ),
+    ]
+    _write_csv(gold, rows)
+    before = gold.read_text(encoding="utf-8")
+
+    res = evaluate_ground_truth(gold_standard_path=gold)
+    assert res["status"] == STATUS_FINAL_EVALUATED
+    assert gold.read_text(encoding="utf-8") == before

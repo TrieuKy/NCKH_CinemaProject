@@ -32,6 +32,7 @@ import argparse
 import math
 import re
 import sys
+import tempfile
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -70,6 +71,8 @@ VALID_ADJUDICATION_STATUSES = {"AGREED", "PENDING_ADJUDICATION", "ADJUDICATED"}
 VALID_GOLD_CONFIRMATION_STATUSES = {"", "PENDING", "DRAFT", "CONFIRMED"}
 FORBIDDEN_LEAKAGE_COLUMNS = {
     "rating",
+    "sentiment_rating",
+    "sentiment_text",
     "sentiment_final",
     "pred_sentiment",
     "pred_topics",
@@ -651,10 +654,14 @@ def confirm_gold_standard(
 
     target_path = output_path or disagreements_path
     df["gold_standard_status"] = "CONFIRMED"
-    target_path.parent.mkdir(parents=True, exist_ok=True)
-    df.to_csv(target_path, index=False, encoding="utf-8-sig")
 
-    _, report = inspect_gold_standard_file(target_path)
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        tmp_path = Path(tmp_dir) / "gold_candidate.csv"
+        df.to_csv(tmp_path, index=False, encoding="utf-8-sig")
+        _, report = inspect_gold_standard_file(tmp_path)
+
+    if report["n_total"] == 0:
+        raise ValueError("Không thể xác nhận Gold Standard khi file rỗng.")
     if report["invalid_rows"]:
         raise ValueError(
             f"File Gold Standard có lỗi: {report['invalid_rows'][:5]}"
@@ -663,6 +670,9 @@ def confirm_gold_standard(
         raise ValueError(
             f"Không thể xác nhận Gold Standard khi còn {report['n_pending_adjudication']} dòng PENDING_ADJUDICATION."
         )
+
+    target_path.parent.mkdir(parents=True, exist_ok=True)
+    df.to_csv(target_path, index=False, encoding="utf-8-sig")
     return report
 
 
