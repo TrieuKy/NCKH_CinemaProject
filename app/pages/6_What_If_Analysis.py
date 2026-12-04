@@ -32,6 +32,8 @@ from app.ui.components import (
     empty_state,
     summary_line,
     badge,
+    page_header,
+    panel_header,
 )
 from app.ui.charts import apply_chart_theme
 from app.ui.format import (
@@ -84,10 +86,12 @@ if st.session_state.get("whatif_owner") != current_owner:
 # ---------------------------------------------------------------------------
 # 2. HEADER & CẢNH BÁO KHOA HỌC
 # ---------------------------------------------------------------------------
-section_header(
-    "Mô Phỏng Kịch Bản Vận Hành (What-If Analysis — UC07)",
-    subtitle="Phân tích giả định có điều kiện trên Historical Baseline — nguồn: PostgreSQL cinema_dw (Read-Only)",
-    icon="🎛️",
+page_header(
+    module_name="Mô phỏng What-If",
+    title="Mô phỏng kịch bản vận hành",
+    subtitle="Khám phá tác động của các giả định có điều kiện trên Historical Baseline — nguồn: PostgreSQL cinema_dw (Read-Only).",
+    eyebrow="CINEMA ANALYTICS / KHÔNG GIAN VẬN HÀNH",
+    user=user,
 )
 
 notice(
@@ -102,58 +106,59 @@ notice(
 # ---------------------------------------------------------------------------
 min_dt, max_dt = load_data_date_range()
 
-st.markdown("#### A. Baseline Overview — Phạm vi dữ liệu nền")
-col_f1, col_f2 = st.columns([1, 2])
+with st.container(border=True):
+    panel_header("A. Baseline Overview — Phạm vi dữ liệu nền", "Chọn cụm rạp và khoảng thời gian nền")
+    col_f1, col_f2 = st.columns([1, 2])
 
-with col_f1:
-    cinema_options = ["Tất cả cụm rạp"] + list(CINEMA_MAP.values())
-    cinema_sel = st.selectbox("Cụm rạp:", cinema_options, key="whatif_cinema_sel")
-    requested_ck: Optional[int] = None
-    if cinema_sel != "Tất cả cụm rạp":
-        requested_ck = next((k for k, v in CINEMA_MAP.items() if v == cinema_sel), None)
+    with col_f1:
+        cinema_options = ["Tất cả cụm rạp"] + list(CINEMA_MAP.values())
+        cinema_sel = st.selectbox("Cụm rạp:", cinema_options, key="whatif_cinema_sel")
+        requested_ck: Optional[int] = None
+        if cinema_sel != "Tất cả cụm rạp":
+            requested_ck = next((k for k, v in CINEMA_MAP.items() if v == cinema_sel), None)
 
-    # Kiểm tra phạm vi quyền rạp fail-closed
-    try:
-        cinema_key = enforce_cinema_scope(
-            user_role=str(user.get("role", "")),
-            assigned_cinema_key=user.get("cinema_key"),
-            requested_cinema_key=requested_ck,
-        )
-    except (PermissionError, ValueError) as exc:
-        st.error(f"⛔ {exc}")
-        st.stop()
+        # Kiểm tra phạm vi quyền rạp fail-closed
+        try:
+            cinema_key = enforce_cinema_scope(
+                user_role=str(user.get("role", "")),
+                assigned_cinema_key=user.get("cinema_key"),
+                requested_cinema_key=requested_ck,
+            )
+        except (PermissionError, ValueError) as exc:
+            st.error(f"⛔ {exc}")
+            st.stop()
 
-with col_f2:
-    default_start = date(2026, 9, 1)
-    default_end = max_dt or date(2026, 9, 30)
-    if min_dt and default_start < min_dt:
-        default_start = min_dt
-    if default_start > default_end:
-        default_start = default_end
+    with col_f2:
+        default_start = date(2026, 9, 1)
+        default_end = max_dt or date(2026, 9, 30)
+        if min_dt and default_start < min_dt:
+            default_start = min_dt
+        if default_start > default_end:
+            default_start = default_end
 
-    preset_opts = [
-        "Tháng 9/2026 (Kỳ mới nhất)",
-        "Quý 3/2026",
-        "Toàn bộ dữ liệu lịch sử",
-        "Tùy chọn...",
-    ]
-    preset = st.selectbox("Khoảng thời gian nền:", preset_opts, key="whatif_date_preset")
-    if preset == "Tháng 9/2026 (Kỳ mới nhất)":
-        start_d, end_d = date(2026, 9, 1), date(2026, 9, 30)
-    elif preset == "Quý 3/2026":
-        start_d, end_d = date(2026, 7, 1), date(2026, 9, 30)
-    elif preset == "Toàn bộ dữ liệu lịch sử":
-        start_d, end_d = (min_dt or date(2025, 10, 1)), (max_dt or date(2026, 9, 30))
-    else:
-        cr = st.date_input(
-            "Chọn ngày bắt đầu - kết thúc:",
-            value=(default_start, default_end),
-            key="whatif_custom_dates",
-        )
-        if isinstance(cr, (tuple, list)) and len(cr) == 2:
-            start_d, end_d = cr[0], cr[1]
+        preset_opts = [
+            "Tháng 9/2026 (Kỳ mới nhất)",
+            "Quý 3/2026",
+            "Toàn bộ dữ liệu lịch sử",
+            "Tùy chọn...",
+        ]
+        preset = st.selectbox("Khoảng thời gian nền:", preset_opts, key="whatif_date_preset")
+        if preset == "Tháng 9/2026 (Kỳ mới nhất)":
+            start_d, end_d = date(2026, 9, 1), date(2026, 9, 30)
+        elif preset == "Quý 3/2026":
+            start_d, end_d = date(2026, 7, 1), date(2026, 9, 30)
+        elif preset == "Toàn bộ dữ liệu lịch sử":
+            start_d, end_d = (min_dt or date(2025, 10, 1)), (max_dt or date(2026, 9, 30))
         else:
-            start_d = end_d = default_end
+            cr = st.date_input(
+                "Chọn ngày bắt đầu - kết thúc:",
+                value=(default_start, default_end),
+                key="whatif_custom_dates",
+            )
+            if isinstance(cr, (tuple, list)) and len(cr) == 2:
+                start_d, end_d = cr[0], cr[1]
+            else:
+                start_d = end_d = default_end
 
 # ---------------------------------------------------------------------------
 # 4. TẢI BASELINE TỪ POSTGRESQL
@@ -205,17 +210,18 @@ st.markdown(
 
 b_cols = st.columns(6)
 with b_cols[0]:
-    kpi_card("Doanh thu vé (Clean)", format_currency(baseline.ticket_revenue_clean, compact=True))
+    kpi_card("Doanh thu vé (Clean)", format_currency(baseline.ticket_revenue_clean, compact=True), icon="🎟️")
 with b_cols[1]:
-    kpi_card("Số vé bán (Clean)", format_decimal(baseline.ticket_qty_clean, decimals=0))
+    kpi_card("Số vé bán (Clean)", format_decimal(baseline.ticket_qty_clean, decimals=0), icon="🎫")
 with b_cols[2]:
-    kpi_card("ATP (Clean)", format_currency(baseline.atp_clean) if baseline.atp_clean is not None else "N/A")
+    kpi_card("ATP (Clean)", format_currency(baseline.atp_clean) if baseline.atp_clean is not None else "N/A", icon="💳")
 with b_cols[3]:
-    kpi_card("Doanh thu F&B (Clean)", format_currency(baseline.fnb_revenue_clean, compact=True))
+    kpi_card("Doanh thu F&B (Clean)", format_currency(baseline.fnb_revenue_clean, compact=True), icon="🍿")
 with b_cols[4]:
     kpi_card(
         "Weighted Occupancy",
         format_percent(baseline.weighted_occupancy) if baseline.weighted_occupancy is not None else "N/A",
+        icon="💺",
     )
 with b_cols[5]:
     kpi_card(
