@@ -66,6 +66,7 @@ STATUS_AWAITING_ADJUDICATION = "AWAITING_ADJUDICATION"
 STATUS_FINAL_EVALUATED = "FINAL_EVALUATED"
 STATUS_NOT_YET_EVALUABLE = "NOT YET EVALUABLE"
 STATUS_INVALID_ANNOTATIONS = "INVALID_ANNOTATIONS"
+STATUS_PROVENANCE_UNVERIFIED = "INDEPENDENCE_UNVERIFIED"
 
 VALID_ADJUDICATION_STATUSES = {"AGREED", "PENDING_ADJUDICATION", "ADJUDICATED"}
 VALID_GOLD_CONFIRMATION_STATUSES = {"", "PENDING", "DRAFT", "CONFIRMED"}
@@ -1118,6 +1119,92 @@ def evaluate_ground_truth(
         "error_analysis": metrics["error_analysis"],
         "row_predictions": metrics["row_predictions"],
         "inter_annotator_agreement": None,
+    }
+
+
+def compare_ann01_ann02_controlled(
+    ann1_path: Path,
+    ann2_path: Path,
+    provenance_verified: bool = False,
+) -> Dict[str, Any]:
+    """
+    So sánh có kiểm soát giữa ANN_01 và ANN_02:
+    - Kiểm định cả 2 file bằng inspect_annotation_file().
+    - Kiểm tra khớp chính xác review_id và review_text.
+    - Nếu provenance_verified=False -> gắn provenance_status='INDEPENDENCE_UNVERIFIED',
+      KHÔNG tự tạo Gold Standard và KHÔNG công bố Cohen's Kappa liên người gán nhãn.
+    - Gắn cờ kiểm tra nguồn rạp cho review nhắc đến 'Gigamall' (STT 76).
+    """
+    df1, rep1 = inspect_annotation_file(ann1_path)
+    df2, rep2 = inspect_annotation_file(ann2_path)
+
+    ids1 = df1["review_id"].tolist()
+    ids2 = df2["review_id"].tolist()
+    exact_id_set_match = set(ids1) == set(ids2) and len(ids1) == len(ids2)
+
+    merged = df1.merge(df2, on="review_id", how="inner", suffixes=("_ann1", "_ann2"))
+    exact_text_match = bool((merged["review_text_ann1"] == merged["review_text_ann2"]).all()) if not merged.empty else False
+
+    t1 = merged["human_topics_ann1"].apply(lambda x: sorted(set(parse_topics_cell(x))))
+    t2 = merged["human_topics_ann2"].apply(lambda x: sorted(set(parse_topics_cell(x))))
+
+    sent_agree_mask = merged["human_sentiment_ann1"] == merged["human_sentiment_ann2"]
+    topic_agree_mask = t1 == t2
+    disagree_mask = (~sent_agree_mask) | (~topic_agree_mask)
+
+    disagreements = merged.loc[disagree_mask, [
+        "review_id",
+        "review_text_ann1",
+        "human_sentiment_ann1",
+        "human_sentiment_ann2",
+        "human_topics_ann1",
+        "human_topics_ann2",
+    ]].rename(columns={
+        "review_text_ann1": "review_text",
+        "human_sentiment_ann1": "ann1_sentiment",
+        "human_sentiment_ann2": "ann2_sentiment",
+        "human_topics_ann1": "ann1_topics",
+        "human_topics_ann2": "ann2_topics",
+    }).copy()
+    disagreements["sentiment_disagree"] = ~sent_agree_mask.loc[disagree_mask].values
+    disagreements["topics_disagree"] = ~topic_agree_mask.loc[disagree_mask].values
+    disagreements["adjudication_status"] = "PENDING_ADJUDICATION"
+
+    # Gắn cờ các review nhắc địa điểm khác (ví dụ Gigamall ở STT 76)
+    cinema_flags = []
+    for idx, row in df1.iterrows():
+        txt = str(row.get("review_text", ""))
+        if "gigamall" in txt.lower():
+            cinema_flags.append({
+                "stt": int(idx) + 1,
+                "review_id": row["review_id"],
+                "flag_reason": "Nội dung nhắc tới 'Gigamall' — cần xác minh nguồn rạp CN01 (Landmark 81).",
+                "review_excerpt": txt[:140],
+            })
+
+    provenance_status = "VERIFIED_INDEPENDENT" if provenance_verified else STATUS_PROVENANCE_UNVERIFIED
+    can_promote = bool(provenance_verified and exact_id_set_match and exact_text_match and len(disagreements) == 0)
+
+    return {
+        "ann1_report": rep1,
+        "ann2_report": rep2,
+        "n_aligned": len(merged),
+        "exact_id_match": exact_id_set_match,
+        "exact_text_match": exact_text_match,
+        "descriptive_agreement": {
+            "label": "DESCRIPTIVE_LABEL_SET_COMPARISON_ONLY",
+            "sentiment_agree": int(sent_agree_mask.sum()),
+            "sentiment_disagree": int((~sent_agree_mask).sum()),
+            "topic_set_agree": int(topic_agree_mask.sum()),
+            "topic_set_disagree": int((~topic_agree_mask).sum()),
+            "distinct_disagreement_cases": int(len(disagreements)),
+        },
+        "provenance_status": provenance_status,
+        "is_independent_human_verified": bool(provenance_verified),
+        "can_promote_to_official_gold_standard": can_promote,
+        "cohens_kappa_published": None,
+        "cinema_source_flags": cinema_flags,
+        "disagreements_df": disagreements.reset_index(drop=True),
     }
 
 

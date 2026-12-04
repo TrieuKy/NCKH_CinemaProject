@@ -60,6 +60,8 @@ from scripts.eval_reviews_nlp import (
     STATUS_INVALID_ANNOTATIONS,
     STATUS_NOT_YET_EVALUABLE,
     STATUS_PRELIMINARY,
+    STATUS_PROVENANCE_UNVERIFIED,
+    compare_ann01_ann02_controlled,
     evaluate_ground_truth,
     inspect_annotation_file,
     inspect_gold_standard_file,
@@ -812,3 +814,52 @@ with tab_method:
                 "- Văn bản đánh giá thực tế có thể không dấu hoặc pha trộn ngoại ngữ.\n"
                 "- Các cờ heuristic trong trình khám phá lỗi chỉ là dấu hiệu quan sát, không phải nguyên nhân đã chứng minh."
             )
+
+    st.markdown("---")
+    with st.container(border=True):
+        panel_header(
+            "Đối chiếu có kiểm soát ANN_01 vs ANN_02",
+            "Kiểm định nguồn gốc (Provenance) và danh sách 99 trường hợp cần rà soát thủ công",
+        )
+        ann1_path = ROOT / "data" / "review_annotation_ann01.csv"
+        ann2_path = ROOT / "data" / "review_annotation_ann02.csv"
+        if ann1_path.exists() and ann2_path.exists():
+            cmp_res = compare_ann01_ann02_controlled(ann1_path, ann2_path, provenance_verified=False)
+            desc = cmp_res["descriptive_agreement"]
+            st.markdown(
+                f"{badge(cmp_res['provenance_status'], level='warning')} &nbsp; "
+                f"<code>can_promote_to_official_gold_standard = {cmp_res['can_promote_to_official_gold_standard']}</code>",
+                unsafe_allow_html=True,
+            )
+            notice(
+                "<strong>Cảnh báo toàn vẹn khoa học:</strong> Tài liệu hướng dẫn của <code>ANN_02</code> ghi nhận "
+                "<em>\"AI hỗ trợ gán nhãn; không phải bộ nhãn độc lập do người thực hiện\"</em>. "
+                "Do đó, không tự tạo Gold Standard và không công bố Cohen's Kappa liên người gán nhãn cho đến khi có xác minh độc lập.",
+                type="warning",
+            )
+            c_m1, c_m2, c_m3, c_m4 = st.columns(4)
+            c_m1.metric("Khớp ID & Văn bản", f"{cmp_res['n_aligned']}/165")
+            c_m2.metric("Trùng Sentiment (mô tả)", f"{desc['sentiment_agree']}/165")
+            c_m3.metric("Trùng Bộ chủ đề (mô tả)", f"{desc['topic_set_agree']}/165")
+            c_m4.metric("Ca bất đồng cần rà soát", f"{desc['distinct_disagreement_cases']}")
+
+            if cmp_res["cinema_source_flags"]:
+                for fl in cmp_res["cinema_source_flags"]:
+                    st.warning(
+                        f"🚩 **Cờ nguồn rạp (STT {fl['stt']}):** `{fl['review_id']}` — {fl['flag_reason']}"
+                    )
+
+            dis_df = cmp_res["disagreements_df"]
+            if not dis_df.empty:
+                with st.expander(f"Xem {len(dis_df)} trường hợp bất đồng cần rà soát", expanded=False):
+                    st.dataframe(dis_df.head(50), use_container_width=True, hide_index=True)
+                    dis_csv = dataframe_to_safe_csv(dis_df)
+                    st.download_button(
+                        "↓ Tải danh sách 99 ca bất đồng (CSV an toàn)",
+                        data=dis_csv,
+                        file_name="ann01_ann02_disagreements_for_review.csv",
+                        mime="text/csv",
+                        key="dl_ann02_disagreements",
+                    )
+        else:
+            st.info("Chưa tìm thấy đồng thời `data/review_annotation_ann01.csv` và `data/review_annotation_ann02.csv`.")
