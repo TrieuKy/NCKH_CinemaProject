@@ -31,7 +31,8 @@ if str(ROOT) not in sys.path:
 from app.ui.theme import setup_page, SENTIMENT_COLORS, CHART_PALETTE
 from app.ui.auth import check_permission, get_current_user
 from app.ui.components import (
-    section_header, notice, empty_state, summary_line, kpi_card, data_table
+    section_header, notice, empty_state, summary_line, kpi_card, data_table,
+    page_header, panel_header, badge,
 )
 from app.ui.charts import apply_chart_theme, plot_sentiment_donut
 from app.ui.format import format_date, format_decimal, format_percent
@@ -60,10 +61,12 @@ from app.main import render_sidebar_navigation  # type: ignore
 render_sidebar_navigation(user)
 
 # ---------------------------------------------------------------------------
-section_header(
-    "Review Analytics & Chất Lượng Dịch Vụ",
-    subtitle="Phân tích cảm xúc NLP và topic mining từ đánh giá khách hàng",
-    icon="⭐",
+page_header(
+    module_name="Phân tích đánh giá",
+    title="Phân tích đánh giá khách hàng",
+    subtitle="Lắng nghe phản hồi khách hàng và tìm cơ hội cải thiện trải nghiệm tại rạp — nguồn: review_raw, review_nlp.",
+    eyebrow="CINEMA ANALYTICS / KHÔNG GIAN VẬN HÀNH",
+    user=user,
 )
 
 # ---------------------------------------------------------------------------
@@ -116,30 +119,36 @@ for col, (ck, cname) in zip(cols_cinema, visible_cinemas.items()):
         cinema_row = summary_df[summary_df["cinema_key"] == ck] if not summary_df.empty else pd.DataFrame()
         safe_cname = _html.escape(str(cname))
         if cinema_row.empty:
-            st.markdown(f"**{cname}**")
-            st.markdown(
-                '<div style="padding:16px;background:#F8FAFC;border:1px dashed #CBD5E1;'
-                'border-radius:8px;text-align:center;">'
-                '<span style="font-size:24px;">📭</span><br>'
-                '<strong style="color:#64748B;">NO DATA</strong><br>'
-                '<small style="color:#94A3B8;">Chưa có review tại rạp này</small>'
-                '</div>',
-                unsafe_allow_html=True,
-            )
+            with st.container(border=True):
+                panel_header(cname, "Trạng thái nguồn dữ liệu")
+                st.markdown(
+                    '<div style="padding:18px;background:#F8FAFC;border:1px dashed #CBD5E1;'
+                    'border-radius:10px;text-align:center;">'
+                    '<span style="font-size:24px;">📭</span><br>'
+                    '<strong style="color:#475569;">NO DATA</strong><br>'
+                    '<small style="color:#64748B;">Chưa có review tại rạp này</small>'
+                    '</div>',
+                    unsafe_allow_html=True,
+                )
         else:
             r = cinema_row.iloc[0]
-            st.markdown(f"**{safe_cname}**")
-            kpi_card(
-                title="Tổng review",
-                value=int(r.get("total_reviews", 0)),
-                unit="đánh giá",
-                help_text="Nguồn: review_raw",
-            )
-            avg_rating = r.get("avg_rating")
-            if avg_rating:
-                st.metric("Điểm đánh giá TB", f"{float(avg_rating):.1f} ⭐")
-            if r.get("latest_review_date"):
-                st.caption(f"Review gần nhất: {format_date(r['latest_review_date'])}")
+            with st.container(border=True):
+                panel_header(cname, f"Cập nhật gần nhất: {format_date(r['latest_review_date']) if r.get('latest_review_date') else 'N/A'}")
+                kpi_card(
+                    title="Tổng review",
+                    value=int(r.get("total_reviews", 0)),
+                    unit="đánh giá",
+                    icon="💬",
+                    help_text="Nguồn: review_raw",
+                )
+                avg_rating = r.get("avg_rating")
+                if avg_rating:
+                    kpi_card(
+                        title="Điểm đánh giá TB",
+                        value=f"{float(avg_rating):.1f} / 5",
+                        icon="⭐",
+                        help_text="Điểm sao trung bình (không dùng làm nhãn khoa học NLP).",
+                    )
 
 st.markdown("---")
 
@@ -184,47 +193,62 @@ cinema_summary_row = summary_df[summary_df["cinema_key"] == selected_cinema_key]
 total_reviews_cinema = int(cinema_summary_row.iloc[0].get("total_reviews", 0)) if not cinema_summary_row.empty else 0
 
 with col_sent:
-    section_header("Phân Bố Sentiment (NLP Dự Đoán)", icon="💬")
-    if not cinema_summary_row.empty:
-        r_sum = cinema_summary_row.iloc[0]
-        sent_counts = {
-            "Tích cực": int(r_sum.get("positive_count", 0) or 0),
-            "Trung tính": int(r_sum.get("neutral_count", 0) or 0),
-            "Tiêu cực": int(r_sum.get("negative_count", 0) or 0),
-        }
-        sent_counts = {k: v for k, v in sent_counts.items() if v > 0}
-        if sent_counts:
-            fig_sent = plot_sentiment_donut(
-                sent_counts,
-                title=f"Phân bố cảm xúc ({total_reviews_cinema:,} reviews) — {selected_cinema_name}",
-            )
-            st.plotly_chart(fig_sent, use_container_width=True)
-            notice(
-                "⚠️ Nhãn sentiment là **kết quả dự đoán NLP** (chưa có human ground truth). "
-                "Không dùng làm chỉ số đo lường chính thức.",
-                type="warning",
-            )
+    with st.container(border=True):
+        panel_header("Phân bố Sentiment (NLP dự đoán)", f"{total_reviews_cinema:,} reviews — {selected_cinema_name}")
+        if not cinema_summary_row.empty:
+            r_sum = cinema_summary_row.iloc[0]
+            sent_counts = {
+                "Tích cực": int(r_sum.get("positive_count", 0) or 0),
+                "Trung tính": int(r_sum.get("neutral_count", 0) or 0),
+                "Tiêu cực": int(r_sum.get("negative_count", 0) or 0),
+            }
+            sent_counts = {k: v for k, v in sent_counts.items() if v > 0}
+            if sent_counts:
+                fig_sent = plot_sentiment_donut(
+                    sent_counts,
+                    title="",
+                    height=330,
+                )
+                st.plotly_chart(fig_sent, use_container_width=True)
+                notice(
+                    "⚠️ Nhãn sentiment là **kết quả dự đoán NLP** (chưa có human ground truth). "
+                    "Không dùng làm chỉ số đo lường chính thức.",
+                    type="warning",
+                )
+            else:
+                empty_state("Không có dữ liệu sentiment NLP.")
         else:
             empty_state("Không có dữ liệu sentiment NLP.")
-    else:
-        empty_state("Không có dữ liệu sentiment NLP.")
 
 with col_tbl:
-    section_header("Thống Kê Sentiment Theo Rạp", icon="📋")
-    if not summary_df.empty:
-        s = summary_df[summary_df["cinema_key"] == selected_cinema_key]
-        if not s.empty:
-            row = s.iloc[0]
-            pos = int(row.get("positive_count", 0) or 0)
-            neu = int(row.get("neutral_count",  0) or 0)
-            neg = int(row.get("negative_count", 0) or 0)
-            total = pos + neu + neg or 1
-            tbl = pd.DataFrame([
-                {"Nhãn": "Tích cực 😊", "Số lượng": pos, "Tỷ lệ": f"{pos/total:.1%}"},
-                {"Nhãn": "Trung tính 😐", "Số lượng": neu, "Tỷ lệ": f"{neu/total:.1%}"},
-                {"Nhãn": "Tiêu cực 😞", "Số lượng": neg, "Tỷ lệ": f"{neg/total:.1%}"},
-            ])
-            st.dataframe(tbl, use_container_width=True, hide_index=True)
+    with st.container(border=True):
+        panel_header("Thống kê Sentiment & Chất lượng NLP", "Tách biệt dữ liệu vận hành với đánh giá khoa học")
+        if not summary_df.empty:
+            s = summary_df[summary_df["cinema_key"] == selected_cinema_key]
+            if not s.empty:
+                row = s.iloc[0]
+                pos = int(row.get("positive_count", 0) or 0)
+                neu = int(row.get("neutral_count",  0) or 0)
+                neg = int(row.get("negative_count", 0) or 0)
+                total = pos + neu + neg or 1
+                tbl = pd.DataFrame([
+                    {"Nhãn": "Tích cực 😊", "Số lượng": pos, "Tỷ lệ": f"{pos/total:.1%}"},
+                    {"Nhãn": "Trung tính 😐", "Số lượng": neu, "Tỷ lệ": f"{neu/total:.1%}"},
+                    {"Nhãn": "Tiêu cực 😞", "Số lượng": neg, "Tỷ lệ": f"{neg/total:.1%}"},
+                ])
+                st.dataframe(tbl, use_container_width=True, hide_index=True)
+
+        st.markdown("---")
+        st.markdown(f"{badge('PRELIMINARY_EVALUATION', level='warning')}", unsafe_allow_html=True)
+        st.caption("Đánh giá chất lượng mô hình NLP chỉ văn bản tách biệt hoàn toàn với `sentiment_final` vận hành.")
+        if role == "MANAGER":
+            st.page_link(
+                "pages/7_NLP_Model_Evaluation.py",
+                label="Xem đánh giá mô hình NLP →",
+                icon=":material/analytics:",
+            )
+        else:
+            st.info("🔒 Chỉ MANAGER được truy cập trang Đánh giá mô hình NLP.")
 
 # ---------------------------------------------------------------------------
 # TOPIC DISTRIBUTION
