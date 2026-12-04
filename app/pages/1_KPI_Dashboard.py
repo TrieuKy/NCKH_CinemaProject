@@ -1,7 +1,7 @@
 """
 app/pages/1_KPI_Dashboard.py
 -----------------------------
-Page A — Executive Overview & KPI Dashboard (Task 10, Section 3).
+Tổng quan kinh doanh (Manager-First UX).
 
 Chỉ MANAGER truy cập trang này.
 Dữ liệu lấy trực tiếp từ PostgreSQL cinema_dw qua Data Access Layer.
@@ -10,11 +10,10 @@ Dữ liệu lấy trực tiếp từ PostgreSQL cinema_dw qua Data Access Layer.
 from __future__ import annotations
 
 import sys
-from datetime import date, timedelta
+from datetime import date
 from pathlib import Path
 
 import pandas as pd
-import plotly.express as px
 import plotly.graph_objects as go
 import streamlit as st
 
@@ -22,22 +21,33 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from app.ui.theme import setup_page, COLOR_PRIMARY, COLOR_SECONDARY
+from app.ui.theme import setup_page
 from app.ui.auth import check_permission, get_current_user
 from app.ui.components import (
-    kpi_card, section_header, notice, empty_state, summary_line, badge, data_table,
-    page_header, panel_header,
+    attention_box,
+    data_table,
+    empty_state,
+    info_popover,
+    kpi_card,
+    notice,
+    page_header,
+    panel_header,
+    section_header,
 )
 from app.ui.charts import apply_chart_theme, plot_occupancy_heatmap
-from app.ui.format import format_currency, format_percent, format_decimal, format_date
+from app.ui.format import format_currency, format_date, format_percent
 from app.data_access import (
-    load_daily_kpi, load_kpi_summary, load_kpi_coverage_by_cinema,
-    load_occupancy_summary, load_fnb_attach_summary, load_anomaly_summary,
+    load_anomaly_summary,
+    load_daily_kpi,
     load_data_date_range,
+    load_fnb_attach_summary,
+    load_kpi_coverage_by_cinema,
+    load_kpi_summary,
+    load_occupancy_summary,
 )
 
 # ---------------------------------------------------------------------------
-setup_page("KPI Dashboard — Tổng Quan Vận Hành", "📊")
+setup_page("Tổng quan kinh doanh — Cinema Analytics", "📊")
 
 # ---------------------------------------------------------------------------
 # 1. KIỂM TRA QUYỀN — MANAGER ONLY
@@ -45,45 +55,30 @@ setup_page("KPI Dashboard — Tổng Quan Vận Hành", "📊")
 check_permission(required_role="MANAGER", auto_stop=True)
 user = get_current_user()
 
-# ---------------------------------------------------------------------------
-# 2. SIDEBAR NAVIGATION
-# ---------------------------------------------------------------------------
-from app.main import render_sidebar_navigation, render_standard_filters, CINEMA_MAP  # type: ignore
+from app.main import CINEMA_MAP, render_sidebar_navigation  # type: ignore
 render_sidebar_navigation(user)
 
 # ---------------------------------------------------------------------------
-# 3. HEADER (FIGMA MAKE)
+# 2. HEADER
 # ---------------------------------------------------------------------------
 page_header(
-    module_name="Tổng quan KPI",
-    title="Tổng quan hiệu quả vận hành",
-    subtitle="Theo dõi bức tranh kinh doanh, so sánh rạp và nhận diện tín hiệu vận hành — nguồn: PostgreSQL cinema_dw.",
-    eyebrow="CINEMA ANALYTICS / KHÔNG GIAN VẬN HÀNH",
+    module_name="Tổng quan kinh doanh",
+    title="Tổng quan kinh doanh",
+    subtitle="Theo dõi doanh thu, lượng vé bán, tỷ lệ lấp đầy ghế và sức mua bắp nước tại các cụm rạp.",
+    eyebrow="QUẢN LÝ RẠP PHIM / TỔNG QUAN",
     user=user,
 )
 
 # ---------------------------------------------------------------------------
-# 4. NGÀY DỮ LIỆU THỰC TẾ
+# 3. PHẠM VI DỮ LIỆU & BỘ LỌC
 # ---------------------------------------------------------------------------
 min_dt, max_dt = load_data_date_range()
-if max_dt:
-    notice(
-        f"📅 Dữ liệu giao dịch có trong hệ thống từ <strong>{format_date(min_dt)}</strong> "
-        f"đến <strong>{format_date(max_dt)}</strong>. "
-        "Nếu chọn khoảng ngày ngoài phạm vi này sẽ không có dữ liệu.",
-        type="info",
-    )
-else:
-    notice("⚠️ Không thể xác định phạm vi dữ liệu — PostgreSQL chưa kết nối.", type="warning")
+if not max_dt:
+    notice("⚠️ Chưa kết nối được cơ sở dữ liệu giao dịch. Vui lòng kiểm tra lại hệ thống.", type="warning")
 
-# ---------------------------------------------------------------------------
-# 5. BỘ LỌC CHUẨN
-# ---------------------------------------------------------------------------
 with st.container(border=True):
-    panel_header("Bộ lọc phạm vi", "Lọc theo khoảng thời gian và cụm rạp (dữ liệu thực PostgreSQL)")
     col_q1, col_q2 = st.columns([2, 1])
     with col_q1:
-        # Quick presets tương thích với dữ liệu thực
         if max_dt:
             preset_opts = [
                 "Toàn bộ dữ liệu",
@@ -91,7 +86,7 @@ with st.container(border=True):
                 "Quý 3/2026",
                 "Tùy chọn...",
             ]
-            preset = st.selectbox("Khoảng thời gian nhanh:", preset_opts, key="kpi_preset")
+            preset = st.selectbox("Khoảng thời gian:", preset_opts, key="kpi_preset")
             if preset == "Toàn bộ dữ liệu":
                 start_d, end_d = min_dt or date(2026, 1, 1), max_dt or date(2026, 9, 30)
             elif "tháng 9" in preset:
@@ -110,7 +105,6 @@ with st.container(border=True):
                     start_d = end_d = date(2026, 9, 30)
         else:
             start_d, end_d = date(2026, 9, 1), date(2026, 9, 30)
-            st.warning("Không thể tải ngày dữ liệu — dùng mặc định tháng 9/2026.")
 
     with col_q2:
         cinema_opts = ["Tất cả cụm rạp"] + list(CINEMA_MAP.values())
@@ -122,12 +116,17 @@ with st.container(border=True):
             cinema_key = next((k for k, v in CINEMA_MAP.items() if v == cinema_sel), None)
             cinema_label = cinema_sel
 
-    st.caption(f"**Áp dụng bộ lọc:** {cinema_label} | {format_date(start_d)} → {format_date(end_d)}")
+    date_hint = (
+        f"Dữ liệu khả dụng: {format_date(min_dt)} → {format_date(max_dt)}"
+        if min_dt and max_dt
+        else "Chưa xác định khoảng ngày dữ liệu"
+    )
+    st.caption(f"**Phạm vi đang xem:** {cinema_label} · {format_date(start_d)} → {format_date(end_d)} ({date_hint})")
 
 # ---------------------------------------------------------------------------
-# 6. LOAD DỮ LIỆU
+# 4. LOAD DỮ LIỆU
 # ---------------------------------------------------------------------------
-with st.spinner("Đang tải dữ liệu KPI từ PostgreSQL..."):
+with st.spinner("Đang tải số liệu kinh doanh..."):
     kpi_summary = load_kpi_summary(cinema_key, start_d, end_d)
     daily_df    = load_daily_kpi(cinema_key, start_d, end_d)
     occ_df      = load_occupancy_summary(cinema_key, start_d, end_d)
@@ -135,169 +134,103 @@ with st.spinner("Đang tải dữ liệu KPI từ PostgreSQL..."):
     anom_sum    = load_anomaly_summary(cinema_key, start_d, end_d)
     coverage_df = load_kpi_coverage_by_cinema(start_d, end_d)
 
-# Kiểm tra lỗi SQL trước khi kiểm tra empty state
 if kpi_summary.get("status") == "ERROR" or daily_df.attrs.get("db_error"):
-    st.error("❌ ERROR / UNAVAILABLE: Không thể tải dữ liệu KPI từ PostgreSQL. Vui lòng kiểm tra kết nối hoặc log hệ thống.")
+    st.error("❌ Không thể tải dữ liệu kinh doanh từ hệ thống. Vui lòng kiểm tra kết nối cơ sở dữ liệu.")
     st.stop()
 
-# Kiểm tra empty state
 if kpi_summary.get("status") == "NO_DATA" or kpi_summary.get("data_days", 0) == 0:
     empty_state(
-        f"Không có dữ liệu trong khoảng {format_date(start_d)} → {format_date(end_d)}.\n"
-        f"Dữ liệu có sẵn từ {format_date(min_dt)} đến {format_date(max_dt)}.",
+        f"Không có giao dịch trong khoảng {format_date(start_d)} → {format_date(end_d)}.\n"
+        f"Dữ liệu hiện có từ {format_date(min_dt)} đến {format_date(max_dt)}.",
         icon="📭",
     )
     st.stop()
 
 # ---------------------------------------------------------------------------
-# 7. KPI CARDS
+# 5. CHỈ SỐ CHÍNH (TỐI ĐA 5 THẺ KPI)
 # ---------------------------------------------------------------------------
-calendar_days = max((end_d - start_d).days + 1, 0)
-active_days = kpi_summary.get("data_days", 0)
-section_header("Chỉ Số KPI Tổng Hợp", icon="🎯")
-summary_line([
-    ("Số ngày có giao dịch", f"{active_days} ngày"),
-    ("Số ngày lịch trong khoảng", f"{calendar_days} ngày"),
-    ("Khoảng lọc", f"{format_date(start_d)} → {format_date(end_d)}"),
-    ("Rạp", cinema_label),
-])
+ticket_rev = float(kpi_summary.get("ticket_revenue_clean", 0) or 0)
+fnb_rev = float(kpi_summary.get("fnb_revenue_clean", 0) or 0)
+total_rev = ticket_rev + fnb_rev
+ticket_qty = int(kpi_summary.get("ticket_qty_clean", 0) or 0)
+atp = kpi_summary.get("atp_clean")
 
-with st.expander("🔎 Đối chiếu phạm vi & độ phủ ngày có giao dịch theo từng rạp", expanded=False):
-    st.caption(
-        "Phân biệt rõ **số ngày có giao dịch** (`active_days`) với **số ngày lịch trong khoảng** (`calendar_days`). "
-        "Không kết luận mất dữ liệu chỉ dựa trên số ngày có giao dịch."
+weighted_occ = None
+if not occ_df.empty:
+    total_qty_clean = occ_df["total_qty_clean"].sum()
+    total_cap = occ_df["total_capacity"].sum()
+    weighted_occ = total_qty_clean / total_cap if total_cap > 0 else 0
+
+attach_rate = None
+if not fnb_df.empty:
+    total_ticket_txn = fnb_df["ticket_txn_count"].sum()
+    total_fnb_txn = fnb_df["fnb_txn_count"].sum()
+    attach_rate = total_fnb_txn / total_ticket_txn if total_ticket_txn > 0 else 0
+
+col_hdr, col_tip = st.columns([4, 1])
+with col_hdr:
+    section_header("Tình hình kinh doanh chính", icon="🎯")
+with col_tip:
+    info_popover(
+        label="Giải thích chỉ số",
+        meaning="Các chỉ số phản ánh doanh thu và lượng vé từ các giao dịch hợp lệ trong khoảng thời gian đã chọn.",
+        formula="Tổng doanh thu = Doanh thu vé + Doanh thu bắp nước; Tỷ lệ lấp đầy ghế = Tổng vé bán / Tổng sức chứa các suất chiếu; Tỷ lệ giao dịch mua bắp nước = Số hóa đơn bắp nước / Số hóa đơn vé.",
+        source="Dữ liệu bán vé và bắp nước hợp lệ của cụm rạp.",
+        limitation=f"Dữ liệu cập nhật đến {format_date(max_dt)}. Tỷ lệ giao dịch mua bắp nước tính theo hóa đơn, không phải % từng cá nhân.",
     )
-    if coverage_df.attrs.get("db_error"):
-        st.error("❌ ERROR / UNAVAILABLE: Không thể tải bảng độ phủ theo rạp.")
-    elif not coverage_df.empty:
-        st.dataframe(coverage_df, use_container_width=True, hide_index=True)
 
-c1, c2, c3, c4 = st.columns(4)
+c1, c2, c3, c4, c5 = st.columns(5)
 with c1:
-    total_rev = kpi_summary.get("ticket_revenue_clean", 0) + kpi_summary.get("fnb_revenue_clean", 0)
     kpi_card(
-        title="Tổng doanh thu (Vé + F&B)",
+        title="Tổng doanh thu",
         value=total_rev,
         compact_currency=True,
         icon="💰",
-        help_text="Ticket Revenue Clean + F&B Revenue Clean. Không tổng hợp từ bảng khác để tránh double counting.",
+        help_text="Tổng doanh thu vé và bắp nước từ các giao dịch hợp lệ.",
     )
 with c2:
     kpi_card(
-        title="Doanh thu vé (Clean)",
-        value=kpi_summary.get("ticket_revenue_clean", 0),
+        title="Doanh thu vé",
+        value=ticket_rev,
         kpi_key="revenue",
         compact_currency=True,
         icon="🎟️",
-        help_text="SUM(ticket_revenue_clean) — chỉ bao gồm giao dịch không bất thường (is_anomaly=0).",
+        help_text="Tổng tiền bán vé hợp lệ trong kỳ.",
     )
 with c3:
     kpi_card(
-        title="Doanh thu F&B (Clean)",
-        value=kpi_summary.get("fnb_revenue_clean", 0),
+        title="Doanh thu bắp nước",
+        value=fnb_rev,
         kpi_key="revenue",
         compact_currency=True,
         icon="🍿",
-        help_text="SUM(fnb_revenue_clean) — doanh thu bắp nước sạch (is_anomaly=0).",
+        help_text="Tổng tiền bán bắp nước hợp lệ trong kỳ.",
     )
 with c4:
     kpi_card(
-        title="Tổng vé sạch",
-        value=kpi_summary.get("ticket_qty_clean", 0),
+        title="Số vé bán",
+        value=ticket_qty,
         kpi_key="tickets",
         unit="vé",
         icon="🎫",
-        help_text="SUM(ticket_qty_clean) — số vé không bất thường.",
+        help_text=f"Giá vé trung bình: {format_currency(atp) if atp else 'N/A'}",
     )
-
-c5, c6, c7, c8 = st.columns(4)
 with c5:
-    atp = kpi_summary.get("atp_clean")
     kpi_card(
-        title="Giá vé trung bình (ATP Clean)",
-        value=atp,
-        kpi_key="atp",
-        icon="💳",
-        help_text="ticket_revenue_clean / ticket_qty_clean. Chỉ trên dữ liệu Clean.",
+        title="Tỷ lệ lấp đầy ghế",
+        value=weighted_occ,
+        kpi_key="occupancy",
+        icon="💺",
+        help_text="Số vé bán chia cho tổng sức chứa các suất chiếu trong kỳ.",
     )
-with c6:
-    # Weighted occupancy từ occ_df
-    if not occ_df.empty:
-        total_qty_clean  = occ_df["total_qty_clean"].sum()
-        total_cap        = occ_df["total_capacity"].sum()
-        weighted_occ = total_qty_clean / total_cap if total_cap > 0 else 0
-        kpi_card(
-            title="Weighted Occupancy",
-            value=weighted_occ,
-            kpi_key="occupancy",
-            icon="💺",
-            help_text=(
-                "SUM(qty_clean) / SUM(capacity) — gia quyền theo sức chứa phòng. "
-                "Denominator là tổng capacity của tất cả suất chiếu, không phải số phòng."
-            ),
-        )
-    else:
-        kpi_card(title="Weighted Occupancy", value=None, unit="%", icon="💺")
-with c7:
-    # Attach rate tổng hợp từ fnb_df
-    if not fnb_df.empty:
-        total_ticket_txn = fnb_df["ticket_txn_count"].sum()
-        total_fnb_txn    = fnb_df["fnb_txn_count"].sum()
-        attach_rate = total_fnb_txn / total_ticket_txn if total_ticket_txn > 0 else 0
-        kpi_card(
-            title="F&B Attach Rate (Raw)",
-            value=attach_rate,
-            kpi_key="fnb_attach_rate",
-            icon="🛒",
-            help_text=(
-                "Attach Rate = fnb_txn_count / ticket_txn_count. Nhóm Raw — phân mẫu số là tổng giao dịch vé, "
-                "không lọc is_anomaly (theo KPI Dictionary: Attach Rate thuộc nhóm Raw)."
-            ),
-        )
-    else:
-        kpi_card(title="F&B Attach Rate", value=None, unit="%", icon="🛒")
-with c8:
-    anom_status = anom_sum.get("status")
-    if anom_status == "ERROR":
-        kpi_card(
-            title="Tỷ lệ suất bất thường",
-            value="UNAVAILABLE",
-            kpi_key="anomaly_count",
-            icon="⚠️",
-            help_text="Lỗi truy vấn vw_anomaly_showtime — không thay thế bằng 0.",
-        )
-    elif anom_status == "NO_DATA":
-        kpi_card(
-            title="Tỷ lệ suất bất thường",
-            value=None,
-            kpi_key="anomaly_count",
-            unit="%",
-            icon="⚠️",
-            help_text="Không có suất chiếu trong khoảng lọc.",
-        )
-    else:
-        anom_pct = anom_sum.get("anomaly_pct", 0) or 0
-        kpi_card(
-            title="Tỷ lệ suất bất thường",
-            value=anom_pct / 100,
-            kpi_key="anomaly_count",
-            unit="%",
-            icon="⚠️",
-            help_text=(
-                f"Suất có giao dịch bất thường / Tổng suất = "
-                f"{anom_sum.get('anomaly_showtimes', 0):,}/{anom_sum.get('total_showtimes', 0):,}. "
-                "Nguồn: vw_anomaly_showtime."
-            ),
-            reverse_delta_color=True,
-        )
 
 # ---------------------------------------------------------------------------
-# 9. BIỂU ĐỒ DOANH THU THEO NGÀY & DOANH THU THEO RẠP (2:1)
+# 6. HAI BIỂU ĐỒ KINH DOANH CHÍNH
 # ---------------------------------------------------------------------------
 col_rev_trend, col_rev_cinema = st.columns([1.65, 1])
 with col_rev_trend:
     with st.container(border=True):
-        panel_header("Xu hướng doanh thu theo ngày", "Doanh thu vé và F&B sạch (đồng)")
+        panel_header("Xu hướng doanh thu theo ngày", "Theo dõi biến động doanh thu vé và bắp nước")
         if not daily_df.empty:
             fig_rev = go.Figure()
             for ck, grp in daily_df.groupby("cinema_key"):
@@ -312,10 +245,10 @@ with col_rev_trend:
                 fig_rev.add_trace(go.Scatter(
                     x=grp["full_date"],
                     y=grp["fnb_revenue_clean"],
-                    name=f"F&B — {cname}",
+                    name=f"Bắp nước — {cname}",
                     mode="lines",
                     line=dict(dash="dot"),
-                    hovertemplate="%{x|%d/%m/%Y}<br>Doanh thu F&B: %{y:,.0f} đ<extra></extra>",
+                    hovertemplate="%{x|%d/%m/%Y}<br>Bắp nước: %{y:,.0f} đ<extra></extra>",
                 ))
             apply_chart_theme(fig_rev, height=360, x_title="Ngày", y_title="Doanh thu (đ)")
             st.plotly_chart(fig_rev, use_container_width=True)
@@ -324,12 +257,13 @@ with col_rev_trend:
 
 with col_rev_cinema:
     with st.container(border=True):
-        panel_header("Cơ cấu doanh thu theo rạp", "Tổng doanh thu Vé + F&B (đồng)")
+        panel_header("So sánh doanh thu giữa các rạp", "Tổng doanh thu vé và bắp nước")
         if not daily_df.empty:
             cinema_rev = daily_df.groupby(["cinema_key", "cinema_name"]).agg(
                 ticket_rev=("ticket_revenue_clean", "sum"),
                 fnb_rev=("fnb_revenue_clean", "sum"),
             ).reset_index()
+            cinema_rev["total_rev"] = cinema_rev["ticket_rev"] + cinema_rev["fnb_rev"]
             fig_bar = go.Figure()
             fig_bar.add_trace(go.Bar(
                 x=cinema_rev["cinema_name"],
@@ -341,9 +275,9 @@ with col_rev_cinema:
             fig_bar.add_trace(go.Bar(
                 x=cinema_rev["cinema_name"],
                 y=cinema_rev["fnb_rev"],
-                name="Doanh thu F&B",
+                name="Bắp nước",
                 marker_color="#A5B4FC",
-                hovertemplate="%{x}<br>F&B: %{y:,.0f} đ<extra></extra>",
+                hovertemplate="%{x}<br>Bắp nước: %{y:,.0f} đ<extra></extra>",
             ))
             fig_bar.update_layout(barmode="stack")
             apply_chart_theme(fig_bar, height=360)
@@ -352,12 +286,87 @@ with col_rev_cinema:
             empty_state("Không có dữ liệu.")
 
 # ---------------------------------------------------------------------------
-# 10. XU HƯỚNG SỐ VÉ & F&B ATTACH RATE
+# 7. ĐIỀU GÌ CẦN CHÚ Ý? & HÀNH ĐỘNG GỢI Ý
 # ---------------------------------------------------------------------------
-col_b1, col_b2 = st.columns(2)
-with col_b1:
-    with st.container(border=True):
-        panel_header("Xu hướng số vé sạch theo ngày", "Đơn vị: vé (is_anomaly=0)")
+attention_items: list[str] = []
+if not daily_df.empty:
+    by_cinema = daily_df.groupby("cinema_name", as_index=False).agg(
+        t_rev=("ticket_revenue_clean", "sum"),
+        f_rev=("fnb_revenue_clean", "sum"),
+    )
+    by_cinema["tot"] = by_cinema["t_rev"] + by_cinema["f_rev"]
+    top_row = by_cinema.sort_values("tot", ascending=False).iloc[0]
+    attention_items.append(
+        f"Rạp dẫn đầu doanh thu trong kỳ: {top_row['cinema_name']} ({format_currency(top_row['tot'], compact=True)})."
+    )
+
+if weighted_occ is not None:
+    occ_pct_str = format_percent(weighted_occ, multiply=True)
+    if weighted_occ < 0.40:
+        attention_items.append(
+            f"Tỷ lệ lấp đầy ghế trung bình đạt {occ_pct_str} — còn nhiều ghế trống ở các suất thấp điểm."
+        )
+    else:
+        attention_items.append(f"Tỷ lệ lấp đầy ghế trung bình đạt {occ_pct_str}.")
+
+if attach_rate is not None:
+    att_str = format_percent(attach_rate, multiply=True)
+    if attach_rate < 0.35:
+        attention_items.append(
+            f"Tỷ lệ giao dịch mua bắp nước đạt {att_str} (thấp hơn ngưỡng tham chiếu 35%) — nên xem xét ưu đãi combo."
+        )
+    else:
+        attention_items.append(f"Tỷ lệ giao dịch mua bắp nước đạt {att_str} (tính theo tỷ lệ hóa đơn bắp nước / hóa đơn vé).")
+
+anom_status = anom_sum.get("status")
+anom_pct = float(anom_sum.get("anomaly_pct", 0) or 0)
+if anom_status == "ERROR":
+    attention_items.append("Không kiểm tra được dữ liệu suất chiếu bất thường do lỗi truy vấn hệ thống.")
+elif anom_status == "OK" and anom_pct >= 30:
+    attention_items.append(
+        f"Có {anom_pct:.1f}% suất chiếu phát hiện giao dịch bất thường — cần rà soát lại dữ liệu bán vé tại quầy."
+    )
+
+attention_box(
+    attention_items,
+    title="Điều gì cần chú ý?",
+    level="warning" if (anom_status == "OK" and anom_pct >= 30) or (attach_rate is not None and attach_rate < 0.35) else "info",
+)
+
+# Gợi ý hành động thực tế cho quản lý
+with st.container(border=True):
+    panel_header("Gợi ý điều hành", "Các bước tiếp theo quản lý có thể xem xét")
+    actions: list[str] = []
+    if weighted_occ is not None and weighted_occ < 0.45:
+        actions.append("• **Tối ưu suất chiếu vắng khách:** Kiểm tra khung giờ có tỷ lệ lấp đầy thấp để điều chỉnh lịch chiếu hoặc áp dụng giá ưu đãi.")
+    if attach_rate is not None and attach_rate < 0.40:
+        actions.append("• **Thúc đẩy bán kèm bắp nước:** Dùng màn hình Mô phỏng kinh doanh để thử nghiệm gói combo vé + bắp nước trước khi triển khai.")
+    if anom_status == "OK" and anom_pct >= 30:
+        actions.append("• **Kiểm tra dữ liệu giao dịch:** Phối hợp kế toán/vận hành rà soát các suất có chênh lệch doanh thu hoặc số lượng vé.")
+    if not actions:
+        actions.append("• **Duy trì vận hành ổn định:** Tiếp tục theo dõi phản hồi khách hàng và đề xuất cải thiện theo từng cụm rạp.")
+    for act in actions:
+        st.markdown(act)
+
+# ---------------------------------------------------------------------------
+# 8. THÔNG TIN KỸ THUẬT & KIỂM ĐỊNH (THU GỌN)
+# ---------------------------------------------------------------------------
+with st.expander("🔬 Thông tin kỹ thuật & kiểm định (dành cho nghiên cứu)", expanded=False):
+    calendar_days = max((end_d - start_d).days + 1, 0)
+    active_days = kpi_summary.get("data_days", 0)
+    st.caption(
+        f"Phạm vi ngày có giao dịch (`active_days`): **{active_days}** ngày / "
+        f"**{calendar_days}** ngày lịch. Nguồn: `vw_daily_kpi`, `vw_showtime_occupancy`, `vw_fnb_attach`, `vw_anomaly_showtime`."
+    )
+
+    if coverage_df.attrs.get("db_error"):
+        st.error("❌ Không thể tải bảng độ phủ theo rạp.")
+    elif not coverage_df.empty:
+        st.markdown("**Độ phủ ngày có giao dịch theo từng rạp:**")
+        st.dataframe(coverage_df, use_container_width=True, hide_index=True)
+
+    col_b1, col_b2 = st.columns(2)
+    with col_b1:
         if not daily_df.empty:
             fig_qty = go.Figure()
             for ck, grp in daily_df.groupby("cinema_key"):
@@ -366,17 +375,12 @@ with col_b1:
                     x=grp["full_date"],
                     y=grp["ticket_qty_clean"],
                     name=cname,
-                    hovertemplate="%{x|%d/%m/%Y}<br>Số vé: %{y:,.0f}<extra></extra>",
                 ))
             fig_qty.update_layout(barmode="stack")
-            apply_chart_theme(fig_qty, height=340, x_title="Ngày", y_title="Vé")
+            apply_chart_theme(fig_qty, title="Số vé sạch theo ngày (is_anomaly=0)", height=300, x_title="Ngày", y_title="Vé")
             st.plotly_chart(fig_qty, use_container_width=True)
-        else:
-            empty_state("Không có dữ liệu số vé.")
 
-with col_b2:
-    with st.container(border=True):
-        panel_header("Xu hướng F&B Attach Rate", "Nhóm Raw: fnb_txn_count / ticket_txn_count")
+    with col_b2:
         if not fnb_df.empty:
             fig_fnb = go.Figure()
             for ck, grp in fnb_df.groupby("cinema_key"):
@@ -386,79 +390,33 @@ with col_b2:
                     y=grp["attach_rate"],
                     name=cname,
                     mode="lines+markers",
-                    hovertemplate="%{x|%d/%m/%Y}<br>Attach Rate: %{y:.1%}<extra></extra>",
                 ))
-            fig_fnb.add_hline(y=0.35, line_dash="dash", line_color="#F59E0B",
-                              annotation_text="Ngưỡng 35% (KPI-FNB-DROP MEDIUM)")
-            apply_chart_theme(fig_fnb, height=340, x_title="Ngày", y_title="Attach Rate")
+            fig_fnb.add_hline(y=0.35, line_dash="dash", line_color="#F59E0B", annotation_text="Ngưỡng 35%")
+            apply_chart_theme(fig_fnb, title="F&B Attach Rate (Raw: fnb_txn_count / ticket_txn_count)", height=300, x_title="Ngày", y_title="Attach Rate")
             fig_fnb.update_yaxes(tickformat=".0%")
             st.plotly_chart(fig_fnb, use_container_width=True)
-            st.caption("📌 Nguồn: vw_fnb_attach (nhóm Raw — không lọc is_anomaly).")
-        else:
-            empty_state("Không có dữ liệu F&B Attach Rate.")
 
-# ---------------------------------------------------------------------------
-# 11. OCCUPANCY HEATMAP
-# ---------------------------------------------------------------------------
-with st.container(border=True):
-    panel_header("Weighted Occupancy theo Rạp & Ngày", "SUM(qty_clean) / SUM(capacity)")
     if not occ_df.empty:
         pivot = occ_df.pivot_table(
             index="cinema_name", columns="full_date", values="weighted_occupancy", aggfunc="mean"
         )
         if not pivot.empty:
-            x_labs = [format_date(c) for c in pivot.columns]
             fig_hm = plot_occupancy_heatmap(
                 pivot,
-                x_labels=x_labs,
+                x_labels=[format_date(c) for c in pivot.columns],
                 y_labels=list(pivot.index),
-                title="",
-                height=290,
+                title="Weighted Occupancy theo Rạp & Ngày (SUM(qty_clean) / SUM(capacity))",
+                height=260,
             )
             st.plotly_chart(fig_hm, use_container_width=True)
-            st.caption(
-                "⚠️ Denominator là tổng capacity tất cả suất chiếu — không phải số phòng hoặc số ghế đơn lẻ."
-            )
-        else:
-            empty_state("Không đủ dữ liệu để vẽ heatmap.")
-    else:
-        empty_state("Không có dữ liệu occupancy.")
 
-# ---------------------------------------------------------------------------
-# 12. THỐNG KÊ DỮ LIỆU BẤT THƯỜNG
-# ---------------------------------------------------------------------------
-with st.container(border=True):
-    panel_header("Thống kê dữ liệu bất thường", "Phát hiện bởi ETL pipeline (is_anomaly=1) · Nguồn: vw_anomaly_showtime")
-    if anom_sum.get("status") == "ERROR":
-        st.error("❌ ERROR / UNAVAILABLE: Không thể truy vấn thống kê bất thường từ `vw_anomaly_showtime`.")
-    elif anom_sum.get("status") == "OK":
-        col_a1, col_a2, col_a3 = st.columns(3)
-        with col_a1:
-            kpi_card("Tổng suất chiếu", f"{anom_sum.get('total_showtimes', 0):,}", icon="🎬")
-        with col_a2:
-            kpi_card("Suất có bất thường", f"{anom_sum.get('anomaly_showtimes', 0):,}", icon="🚩")
-        with col_a3:
-            kpi_card("Tỷ lệ bất thường", f"{format_percent((anom_sum.get('anomaly_pct', 0) or 0) / 100)}", icon="📊")
-
-        if (anom_sum.get("anomaly_pct") or 0) >= 30:
-            notice(
-                f"⚠️ Tỷ lệ suất bất thường {anom_sum['anomaly_pct']:.1f}% ≥ 30% — "
-                "ngưỡng rule KPI-ANOM-HIGH. Cần kiểm toán dữ liệu giao dịch.",
-                type="warning",
-            )
-        notice(
-            "KPI Clean đã loại trừ các giao dịch bất thường (is_anomaly=1). Nguồn: vw_anomaly_showtime.",
-            type="info",
+    if anom_status == "OK":
+        st.markdown(
+            f"**Kiểm tra bất thường (`vw_anomaly_showtime`):** "
+            f"{anom_sum.get('anomaly_showtimes', 0):,} / {anom_sum.get('total_showtimes', 0):,} suất "
+            f"({anom_pct:.1f}%)."
         )
-    else:
-        empty_state("Không có dữ liệu suất chiếu bất thường trong khoảng đã chọn.")
 
-# ---------------------------------------------------------------------------
-# 13. DOWNLOAD DỮ LIỆU
-# ---------------------------------------------------------------------------
-with st.container(border=True):
-    panel_header("Bảng dữ liệu KPI theo ngày & Xuất CSV/Excel", "Dữ liệu sạch theo phạm vi lọc hiện tại")
     if not daily_df.empty:
+        st.markdown("**Bảng dữ liệu chi tiết theo ngày & Xuất file:**")
         data_table(daily_df, download_name="kpi_daily.csv", key="kpi_daily", max_rows=100)
-    else:
-        empty_state("Không có dữ liệu để xuất.")

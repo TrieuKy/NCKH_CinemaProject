@@ -56,44 +56,44 @@ KPI_DICTIONARY: dict[str, dict[str, str]] = {
         "format": "integer",
     },
     "atp": {
-        "name": "Giá vé trung bình (ATP)",
+        "name": "Giá vé trung bình",
         "formula": "Doanh thu vé / Số vé bán",
-        "tooltip": "Average Ticket Price: Mức chi trả bình quân của khán giả cho mỗi tấm vé.",
+        "tooltip": "Mức chi trả bình quân của khách hàng cho mỗi vé xem phim (trên các giao dịch hợp lệ).",
         "unit": "đ/vé",
         "format": "currency",
     },
     "occupancy": {
-        "name": "Tỷ lệ lấp đầy (Occupancy)",
-        "formula": "Số vé bán / (Sức chứa × Số suất)",
-        "tooltip": "Tỷ lệ phần trăm số ghế có khách ngồi trên tổng sức chứa danh định của phòng chiếu.",
+        "name": "Tỷ lệ lấp đầy ghế",
+        "formula": "Số vé bán / (Sức chứa phòng × Số suất chiếu)",
+        "tooltip": "Tỷ lệ phần trăm số ghế có khách ngồi trên tổng số ghế mở bán của các suất chiếu.",
         "unit": "%",
         "format": "percent",
     },
     "revpas": {
-        "name": "Doanh thu trên mỗi ghế (RevPAS)",
-        "formula": "Doanh thu vé / (Sức chứa × Số suất)",
-        "tooltip": "Revenue Per Available Seat: Đo lường hiệu suất sinh lời trên mỗi ghế khả dụng.",
+        "name": "Doanh thu trên mỗi ghế",
+        "formula": "Doanh thu vé / (Sức chứa phòng × Số suất chiếu)",
+        "tooltip": "Doanh thu vé bình quân thu được trên mỗi ghế mở bán.",
         "unit": "đ/ghế",
         "format": "currency",
     },
     "low_occupancy_rate": {
-        "name": "Tỷ lệ suất thấp điểm",
-        "formula": "Số suất (Occupancy < 30%) / Tổng số suất",
-        "tooltip": "Tỷ lệ các suất chiếu vắng khách (< 30% chỗ) cần kích cầu hoặc cơ cấu lại giờ chiếu.",
+        "name": "Tỷ lệ suất vắng khách",
+        "formula": "Số suất (< 30% ghế) / Tổng số suất chiếu",
+        "tooltip": "Tỷ lệ các suất chiếu có lượng khách dưới 30% sức chứa phòng.",
         "unit": "%",
         "format": "percent",
     },
     "fnb_attach_rate": {
-        "name": "Tỷ lệ gắn bắp nước (Attach Rate)",
-        "formula": "Số giao dịch vé có F&B / Tổng giao dịch vé",
-        "tooltip": "Tỷ lệ khán giả mua kèm bắp nước khi mua vé xem phim.",
+        "name": "Tỷ lệ giao dịch mua bắp nước",
+        "formula": "Số giao dịch bắp nước / Tổng số giao dịch vé",
+        "tooltip": "Tỷ lệ giữa số hóa đơn bắp nước và số hóa đơn vé (phản ánh theo lượt giao dịch, không phải % từng cá nhân).",
         "unit": "%",
         "format": "percent",
     },
     "sph": {
-        "name": "Chi tiêu bắp nước/khách (SPH)",
-        "formula": "Doanh thu bắp nước / Tổng số khách",
-        "tooltip": "Spend Per Head: Doanh thu F&B bình quân trên mỗi khách hàng đến rạp.",
+        "name": "Chi tiêu bắp nước mỗi lượt khách",
+        "formula": "Doanh thu bắp nước / Tổng số vé bán",
+        "tooltip": "Doanh thu bắp nước bình quân tính trên mỗi vé bán ra.",
         "unit": "đ/khách",
         "format": "currency",
     },
@@ -527,4 +527,42 @@ def data_table(
                 )
             except Exception:
                 pass
+
+
+# =============================================================================
+# 9. COMPACT INFO POPOVER (ⓘ) & MANAGER ATTENTION BOX
+# =============================================================================
+
+def info_popover(
+    label: str,
+    meaning: str,
+    formula: str | None = None,
+    source: str | None = None,
+    limitation: str | None = None,
+) -> None:
+    """
+    Hiển thị nút thông tin gọn (ⓘ) dùng st.popover chuẩn của Streamlit
+    (hỗ trợ click/tap an toàn, không dùng HTML tương tác tự chế).
+    """
+    with st.popover(f"ⓘ {label}", use_container_width=False):
+        st.markdown(f"**Ý nghĩa:** {meaning}")
+        if formula:
+            st.markdown(f"**Cách tính:** {formula}")
+        if source:
+            st.markdown(f"**Nguồn dữ liệu:** {source}")
+        if limitation:
+            st.caption(f"Lưu ý: {limitation}")
+
+
+def attention_box(
+    items: Sequence[str],
+    title: str = "Điều gì cần chú ý?",
+    level: str = "info",
+) -> None:
+    """Hiển thị khung tóm tắt ngắn gọn các điểm quản lý cần lưu ý."""
+    if not items:
+        return
+    clean_items = "<br>".join(f"• {_html.escape(str(item))}" for item in items)
+    notice(f"<strong>{_html.escape(title)}</strong><br>{clean_items}", type=level)
+
 

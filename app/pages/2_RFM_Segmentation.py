@@ -1,11 +1,11 @@
 """
 app/pages/2_RFM_Segmentation.py
 --------------------------------
-Page B — Customer Segmentation (RFM) (Task 10, Section 4).
+Nhóm khách hàng (Manager-First UX).
 
 Chỉ MANAGER truy cập.
 Dữ liệu: rfm_result, rfm_cluster_profile, model_metrics.
-Hiển thị k=3 thực tế, phân biệt rõ với 6 nhóm nghiệp vụ tham chiếu.
+Giữ nguyên phân biệt k=3 thực tế với 6 nhóm nghiệp vụ tham chiếu trong phần nghiên cứu.
 """
 
 from __future__ import annotations
@@ -15,7 +15,6 @@ from datetime import date
 from pathlib import Path
 
 import pandas as pd
-import plotly.express as px
 import plotly.graph_objects as go
 import streamlit as st
 
@@ -23,20 +22,30 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from app.ui.theme import setup_page, COLOR_PRIMARY, CHART_PALETTE
+from app.ui.theme import setup_page, CHART_PALETTE
 from app.ui.auth import check_permission, get_current_user
 from app.ui.components import (
-    section_header, notice, empty_state, summary_line, badge, data_table, kpi_card,
-    page_header, panel_header,
+    attention_box,
+    data_table,
+    empty_state,
+    info_popover,
+    kpi_card,
+    notice,
+    page_header,
+    panel_header,
+    section_header,
 )
 from app.ui.charts import apply_chart_theme
-from app.ui.format import format_currency, format_decimal, format_percent, format_date
+from app.ui.format import format_currency, format_date, format_decimal, format_percent
 from app.data_access import (
-    load_rfm_cluster_profile, load_rfm_distribution, load_rfm_model_metrics, load_rfm_dates
+    load_rfm_cluster_profile,
+    load_rfm_dates,
+    load_rfm_distribution,
+    load_rfm_model_metrics,
 )
 
 # ---------------------------------------------------------------------------
-setup_page("RFM Segmentation — Phân Khúc Khách Hàng", "👥")
+setup_page("Nhóm khách hàng — Cinema Analytics", "👥")
 
 # ---------------------------------------------------------------------------
 check_permission(required_role="MANAGER", auto_stop=True)
@@ -47,231 +56,194 @@ render_sidebar_navigation(user)
 
 # ---------------------------------------------------------------------------
 page_header(
-    module_name="Phân khúc khách hàng RFM",
-    title="Phân khúc khách hàng RFM",
-    subtitle="Hiểu cấu trúc khách hàng và xây dựng chiến lược gắn kết theo từng phân khúc (k=3 K-Means thực tế · rfm_result, rfm_cluster_profile).",
-    eyebrow="CINEMA ANALYTICS / KHÔNG GIAN VẬN HÀNH",
+    module_name="Nhóm khách hàng",
+    title="Nhóm khách hàng",
+    subtitle="Hiểu thói quen quay lại và mức chi tiêu của hội viên để xây dựng ưu đãi phù hợp.",
+    eyebrow="QUẢN LÝ RẠP PHIM / KHÁCH HÀNG",
     user=user,
 )
 
 # ---------------------------------------------------------------------------
 # LOAD DỮ LIỆU
 # ---------------------------------------------------------------------------
-with st.spinner("Đang tải dữ liệu RFM từ PostgreSQL..."):
-    profile_df  = load_rfm_cluster_profile()
-    dist_df     = load_rfm_distribution()
-    metrics_df  = load_rfm_model_metrics()
-    rfm_dates   = load_rfm_dates()
+with st.spinner("Đang tải dữ liệu nhóm khách hàng..."):
+    profile_df = load_rfm_cluster_profile()
+    dist_df = load_rfm_distribution()
+    metrics_df = load_rfm_model_metrics()
+    rfm_dates = load_rfm_dates()
+
+if dist_df.attrs.get("db_error") or profile_df.attrs.get("db_error"):
+    st.error("❌ Không thể tải dữ liệu nhóm khách hàng từ cơ sở dữ liệu.")
+    st.stop()
+
+if dist_df.empty and profile_df.empty:
+    empty_state("Chưa có dữ liệu phân nhóm khách hàng trong hệ thống.", icon="📭")
+    st.stop()
 
 calc_date = rfm_dates.get("calculated_at")
 last_txn_date = rfm_dates.get("last_member_txn_date")
 
-# Cảnh báo data freshness — phân biệt rõ calculated_at vs ngày giao dịch hội viên cuối cùng
+# Cảnh báo độ mới dữ liệu — không ẩn sau tooltip
 if last_txn_date or calc_date:
     today = date.today()
     ref_freshness = last_txn_date or calc_date
     age_days = (today - ref_freshness).days
-    date_detail = (
-        f"• Ngày giao dịch hội viên cuối cùng: <strong>{format_date(last_txn_date) if last_txn_date else 'N/A'}</strong><br>"
-        f"• Ngày chạy mô hình (<code>calculated_at</code>): <strong>{format_date(calc_date) if calc_date else 'N/A'}</strong>"
-    )
     if age_days > 30:
         notice(
-            f"⚠️ Dữ liệu giao dịch hội viên đã <strong>{age_days} ngày</strong> kể từ giao dịch cuối cùng.<br><br>"
-            f"{date_detail}<br><br>"
-            "Không dùng ngày chạy mô hình mới để coi dữ liệu giao dịch là mới.",
+            f"⚠️ <strong>Dữ liệu giao dịch hội viên đã cũ ({age_days} ngày):</strong> "
+            f"Giao dịch hội viên gần nhất ghi nhận vào ngày <strong>{format_date(last_txn_date) if last_txn_date else 'N/A'}</strong>. "
+            "Cần cập nhật dữ liệu bán vé mới trước khi chạy chiến dịch chăm sóc khách hàng.",
             type="warning",
         )
-    else:
-        notice(date_detail, type="info")
 else:
-    notice("📅 Không xác định được ngày nguồn RFM — không có dữ liệu trong <code>rfm_result</code>.", type="warning")
+    notice("⚠️ Không xác định được ngày giao dịch hội viên gần nhất.", type="warning")
 
 # ---------------------------------------------------------------------------
-# CẢNH BÁO KHOA HỌC QUAN TRỌNG
+# CHỈ SỐ CHÍNH (3 THẺ KPI)
 # ---------------------------------------------------------------------------
-notice(
-    "<strong>Lưu ý khoa học:</strong> Mô hình K-Means hiện tại chọn <strong>k=3</strong> theo Silhouette Score. "
-    "Có 6 nhóm nghiệp vụ tham chiếu (VIP, Trung thành, Tiềm năng, Mới, Thụ động, Có nguy cơ rời bỏ) "
-    "nhưng đây là <strong>thiết kế tham chiếu</strong> — không phải kết quả mô hình. "
-    "Dashboard hiển thị kết quả k=3 thực tế.",
-    type="warning",
-)
-
-if dist_df.attrs.get("db_error") or profile_df.attrs.get("db_error"):
-    st.error("❌ ERROR / UNAVAILABLE: Không thể tải dữ liệu RFM từ PostgreSQL.")
-    st.stop()
-
-# Empty check
-if dist_df.empty and profile_df.empty:
-    empty_state(
-        "Không có dữ liệu RFM trong database. Chạy core/rfm.py để phân tích.",
-        icon="📭",
-    )
-    st.stop()
-
-# ---------------------------------------------------------------------------
-# KPI SUMMARY
-# ---------------------------------------------------------------------------
-section_header("Tổng Quan Mô Hình", icon="📊")
 total_members = int(dist_df["member_count"].sum()) if not dist_df.empty else 0
-actual_k      = len(dist_df) if not dist_df.empty else 0
+actual_k = len(dist_df) if not dist_df.empty else 0
+
+col_h, col_t = st.columns([4, 1])
+with col_h:
+    section_header("Tổng quan hội viên", icon="📊")
+with col_t:
+    info_popover(
+        label="Giải thích nhóm khách hàng",
+        meaning="Hội viên được tự động gom thành các nhóm có hành vi mua vé tương đồng dựa trên: số ngày kể từ lần mua gần nhất, số lần mua và tổng chi tiêu.",
+        formula="Phân nhóm dựa trên dữ liệu giao dịch của khách hàng có thẻ thành viên (loại trừ khách vãng lai).",
+        source="Dữ liệu giao dịch hội viên trong hệ thống.",
+        limitation=f"Dữ liệu giao dịch hội viên đến ngày {format_date(last_txn_date) if last_txn_date else 'N/A'}. Hiện hệ thống đang chia thành {actual_k} nhóm thực tế.",
+    )
 
 c1, c2, c3 = st.columns(3)
 with c1:
-    kpi_card(title="Tổng hội viên được phân tích", value=total_members, unit="hội viên", icon="👥")
+    kpi_card(title="Tổng hội viên", value=total_members, unit="hội viên", icon="👥")
 with c2:
-    kpi_card(title="Số cụm thực tế (k theo Silhouette)", value=actual_k, unit="cụm", icon="◈")
+    kpi_card(title="Số nhóm hiện có", value=actual_k, unit="nhóm", icon="◈")
 with c3:
-    if not metrics_df.empty:
-        # Tìm silhouette score từ metrics
-        sil_col = None
-        for col in metrics_df.columns:
-            if "silhouette" in col.lower():
-                sil_col = col
-                break
-        if sil_col:
-            sil_val = metrics_df[sil_col].dropna().iloc[0] if not metrics_df[sil_col].dropna().empty else None
-            kpi_card(title="Silhouette Score", value=sil_val, unit="", icon="◎")
-        else:
-            kpi_card(title="Mô hình metrics", value="Xem bên dưới", unit="", icon="◎")
-    else:
-        kpi_card(title="Model Metrics", value="N/A", unit="", icon="◎")
+    kpi_card(
+        title="Giao dịch hội viên gần nhất",
+        value=format_date(last_txn_date) if last_txn_date else "N/A",
+        icon="📅",
+    )
+
+# Đặt tên hiển thị thân thiện cho các nhóm thực tế
+def _friendly_group_name(row: pd.Series) -> str:
+    cid = row.get("cluster_id")
+    return f"Nhóm {cid}"
 
 # ---------------------------------------------------------------------------
-# PHÂN BỐ KHÁCH HÀNG THEO CỤM
+# HAI BIỂU ĐỒ CHÍNH
 # ---------------------------------------------------------------------------
 if not dist_df.empty:
-    col_pie, col_bar = st.columns([1, 1])
+    dist_sorted = dist_df.sort_values("member_count", ascending=False).copy()
+    dist_sorted["group_label"] = dist_sorted.apply(_friendly_group_name, axis=1)
 
-    with col_pie:
-        with st.container(border=True):
-            panel_header("Phân bố hội viên theo cụm", f"k={actual_k} cụm K-Means thực tế")
-            fig_pie = go.Figure(data=[go.Pie(
-                labels=[f"Cluster {r['cluster_id']}" for _, r in dist_df.iterrows()],
-                values=dist_df["member_count"].tolist(),
-                hole=0.55,
-                textinfo="label+percent+value",
-                hovertemplate="Cluster %{label}<br>%{value:,} hội viên (%{percent})<extra></extra>",
-                marker=dict(colors=CHART_PALETTE[:len(dist_df)], line=dict(color="#FFFFFF", width=2)),
-            )])
-            apply_chart_theme(fig_pie, height=350)
-            st.plotly_chart(fig_pie, use_container_width=True)
-
+    col_bar, col_spend = st.columns(2)
     with col_bar:
         with st.container(border=True):
-            panel_header("Quy mô hội viên theo cụm", "Số lượng hội viên trong từng cụm")
-            fig_bar = go.Figure()
-            for idx, (_, row) in enumerate(dist_df.iterrows()):
-                fig_bar.add_trace(go.Bar(
-                    x=[f"Cluster {row['cluster_id']}"],
-                    y=[row["member_count"]],
-                    name=f"Cluster {row['cluster_id']}",
-                    marker_color=CHART_PALETTE[idx % len(CHART_PALETTE)],
-                    hovertemplate=f"Cluster {row['cluster_id']}<br>%{{y:,}} hội viên<extra></extra>",
-                ))
-            apply_chart_theme(fig_bar, height=350, x_title="Cụm", y_title="Hội viên")
+            panel_header("Số lượng hội viên theo nhóm", "Xếp hạng từ nhóm đông nhất")
+            fig_bar = go.Figure(go.Bar(
+                y=dist_sorted["group_label"],
+                x=dist_sorted["member_count"],
+                orientation="h",
+                marker_color=CHART_PALETTE[0],
+                text=[f"{int(v):,} ({v / max(total_members, 1):.1%})" for v in dist_sorted["member_count"]],
+                textposition="auto",
+                hovertemplate="%{y}: %{x:,} hội viên<extra></extra>",
+            ))
+            fig_bar.update_yaxes(autorange="reversed")
+            apply_chart_theme(fig_bar, height=340, x_title="Số hội viên", show_legend=False)
             st.plotly_chart(fig_bar, use_container_width=True)
-else:
-    empty_state("Không có dữ liệu phân bố cụm.")
+
+    with col_spend:
+        with st.container(border=True):
+            panel_header("Chi tiêu trung bình theo nhóm", "Tổng chi tiêu bình quân của mỗi hội viên")
+            fig_mon = go.Figure(go.Bar(
+                x=dist_sorted["group_label"],
+                y=dist_sorted["avg_monetary"],
+                marker_color=CHART_PALETTE[1],
+                text=[format_currency(v, compact=True) for v in dist_sorted["avg_monetary"]],
+                textposition="auto",
+                hovertemplate="%{x}<br>Chi tiêu TB: %{y:,.0f} đ<extra></extra>",
+            ))
+            apply_chart_theme(fig_mon, height=340, y_title="Chi tiêu TB (đ)", show_legend=False)
+            st.plotly_chart(fig_mon, use_container_width=True)
 
 # ---------------------------------------------------------------------------
-# RFM PROFILE THEO CỤM
+# BẢNG TÓM TẮT DỄ HIỂU + ĐIỀU GÌ CẦN CHÚ Ý?
 # ---------------------------------------------------------------------------
-with st.container(border=True):
-    panel_header(
-        "RFM Profile theo cụm",
-        "Recency: Số ngày từ lần mua gần nhất (thấp = gần đây) · Frequency: Số lần giao dịch · Monetary: Tổng chi tiêu (đ)",
+if not dist_df.empty:
+    with st.container(border=True):
+        panel_header("Đặc điểm từng nhóm khách hàng", "Tóm tắt tần suất mua, mức chi tiêu và thời gian quay lại")
+        tbl = dist_df.copy()
+        tbl["Nhóm"] = tbl.apply(_friendly_group_name, axis=1)
+        tbl["Số hội viên"] = tbl["member_count"].apply(lambda x: f"{int(x):,}")
+        tbl["Tỷ trọng"] = tbl["member_count"].apply(lambda x: f"{int(x) / max(total_members, 1):.1%}")
+        tbl["Số ngày từ lần mua cuối (TB)"] = tbl["avg_recency"].apply(lambda x: f"{format_decimal(x, 1)} ngày")
+        tbl["Số lần mua (TB)"] = tbl["avg_frequency"].apply(lambda x: f"{format_decimal(x, 1)} lần")
+        tbl["Chi tiêu TB"] = tbl["avg_monetary"].apply(lambda x: format_currency(x, compact=True))
+        st.dataframe(
+            tbl[["Nhóm", "Số hội viên", "Tỷ trọng", "Số ngày từ lần mua cuối (TB)", "Số lần mua (TB)", "Chi tiêu TB"]],
+            use_container_width=True,
+            hide_index=True,
+        )
+
+    largest = dist_df.sort_values("member_count", ascending=False).iloc[0]
+    highest_spend = dist_df.sort_values("avg_monetary", ascending=False).iloc[0]
+    highest_recency = dist_df.sort_values("avg_recency", ascending=False).iloc[0]
+
+    attention_items = [
+        f"Nhóm đông nhất là Nhóm {largest['cluster_id']} với {int(largest['member_count']):,} hội viên ({int(largest['member_count']) / max(total_members, 1):.1%}).",
+        f"Nhóm chi tiêu cao nhất là Nhóm {highest_spend['cluster_id']} (trung bình {format_currency(highest_spend['avg_monetary'], compact=True)}/hội viên).",
+        f"Nhóm lâu chưa quay lại nhất là Nhóm {highest_recency['cluster_id']} (trung bình {format_decimal(highest_recency['avg_recency'], 1)} ngày kể từ lần mua gần nhất).",
+    ]
+    attention_box(attention_items, title="Điều gì cần chú ý?", level="info")
+
+    with st.container(border=True):
+        panel_header("Gợi ý hành động cho quản lý", "Các hướng chăm sóc phù hợp theo từng nhóm")
+        st.markdown(f"• **Giữ chân nhóm chi tiêu cao (Nhóm {highest_spend['cluster_id']}):** Ưu tiên quyền lợi thành viên, đặt vé sớm hoặc tặng combo bắp nước dịp sinh nhật.")
+        st.markdown(f"• **Kích thích quay lại (Nhóm {highest_recency['cluster_id']}):** Gửi thông báo phim mới sắp chiếu hoặc ưu đãi vé vào các ngày giữa tuần.")
+        st.markdown("• **Chuyển đổi nhóm phổ thông:** Khuyến khích nâng hạng thành viên khi mua kèm combo bắp nước.")
+
+# ---------------------------------------------------------------------------
+# THÔNG TIN KỸ THUẬT & KIỂM ĐỊNH (THU GỌN)
+# ---------------------------------------------------------------------------
+with st.expander("🔬 Thông tin kỹ thuật & kiểm định (dành cho nghiên cứu)", expanded=False):
+    st.markdown(
+        f"• **Mô hình thực tế:** K-Means chọn **k={actual_k}** theo Silhouette Score (nguồn: `rfm_result`, `rfm_cluster_profile`).  \n"
+        f"• **Ngày chạy mô hình (`calculated_at`):** {format_date(calc_date) if calc_date else 'N/A'}  \n"
+        f"• **Ngày giao dịch hội viên cuối (`last_member_txn_date`):** {format_date(last_txn_date) if last_txn_date else 'N/A'}"
     )
-    if not dist_df.empty:
-        col_rad, col_tbl = st.columns([1, 1.15])
-        with col_rad:
-            categories = ["Recency (ngày)", "Frequency (lần)", "Monetary (triệu đ)"]
-            fig_radar = go.Figure()
-            for idx, (_, row) in enumerate(dist_df.iterrows()):
-                r_val = float(row.get("avg_recency", 0) or 0)
-                f_val = float(row.get("avg_frequency", 0) or 0)
-                m_val = float(row.get("avg_monetary", 0) or 0) / 1_000_000
-                fig_radar.add_trace(go.Scatterpolar(
-                    r=[r_val, f_val, m_val],
-                    theta=categories,
-                    fill="toself",
-                    name=f"Cluster {row['cluster_id']}",
-                    line=dict(color=CHART_PALETTE[idx % len(CHART_PALETTE)]),
-                ))
-            apply_chart_theme(fig_radar, height=360)
-            fig_radar.update_layout(polar=dict(radialaxis=dict(visible=True)))
-            st.plotly_chart(fig_radar, use_container_width=True)
-
-        with col_tbl:
-            rfm_table = dist_df.copy()
-            rfm_table["Cụm"] = rfm_table["cluster_id"].apply(lambda x: f"Cluster {x}")
-            rfm_table["Số hội viên"] = rfm_table["member_count"].apply(lambda x: f"{int(x):,}")
-            rfm_table["Recency TB (ngày)"] = rfm_table["avg_recency"].apply(lambda x: format_decimal(x, 1))
-            rfm_table["Frequency TB (lần)"] = rfm_table["avg_frequency"].apply(lambda x: format_decimal(x, 1))
-            rfm_table["Monetary TB (đ)"] = rfm_table["avg_monetary"].apply(lambda x: format_currency(x, compact=True))
-            display_cols = ["Cụm", "Số hội viên", "Recency TB (ngày)", "Frequency TB (lần)", "Monetary TB (đ)"]
-            st.dataframe(rfm_table[display_cols], use_container_width=True, hide_index=True)
-    else:
-        empty_state("Không có dữ liệu RFM Distribution.")
-
-# ---------------------------------------------------------------------------
-# CLUSTER PROFILE CHI TIẾT
-# ---------------------------------------------------------------------------
-with st.container(border=True):
-    panel_header("Hồ sơ chi tiết từng cụm", "Nguồn: rfm_cluster_profile — tóm tắt đặc trưng nghiệp vụ từng cụm")
-    if not profile_df.empty:
-        cluster_ids = sorted(profile_df["cluster_id"].unique().tolist()) if "cluster_id" in profile_df.columns else []
-        if cluster_ids:
-            tabs = st.tabs([f"Cluster {c}" for c in cluster_ids])
-            for tab, cid in zip(tabs, cluster_ids):
-                with tab:
-                    sub = profile_df[profile_df["cluster_id"] == cid]
-                    if sub.empty:
-                        st.write("Không có dữ liệu.")
-                        continue
-                    row = sub.iloc[0]
-                    col_a, col_b = st.columns(2)
-                    with col_a:
-                        for col in profile_df.columns:
-                            if col not in ("cluster_id",):
-                                val = row.get(col)
-                                if val is not None and str(val) != "nan":
-                                    st.markdown(f"**{col}:** {val}")
-                    with col_b:
-                        if "top_genre" in profile_df.columns:
-                            st.markdown(f"**Top Genre:** {row.get('top_genre', 'N/A')}")
-                        if "combo_rate" in profile_df.columns:
-                            st.markdown(f"**Combo Rate:** {format_percent(row.get('combo_rate', 0), multiply=False)}")
-        else:
-            data_table(profile_df, download_name="rfm_cluster_profile.csv", key="rfm_profile")
-    else:
-        empty_state("Không có dữ liệu cluster profile.")
-
-# ---------------------------------------------------------------------------
-# 6 NHÓM NGHIỆP VỤ THAM CHIẾU — rõ ràng là thiết kế tham chiếu
-# ---------------------------------------------------------------------------
-with st.container(border=True):
-    panel_header("Thiết kế nhóm nghiệp vụ tham chiếu (6 nhóm)", "Tài liệu tham chiếu chiến lược — không phải kết quả mô hình K-Means")
     notice(
-        "⚠️ <strong>Đây là thiết kế tham chiếu</strong> — không phải kết quả mô hình K-Means hiện hành. "
-        "Mô hình thực tế chọn k=3 theo Silhouette. "
-        "6 nhóm này chỉ dùng để tham chiếu chiến lược nghiệp vụ, không dùng để phân tích số liệu.",
+        "<strong>Lưu ý khoa học:</strong> Hệ thống có tài liệu tham chiếu 6 nhóm nghiệp vụ (VIP, Trung thành, Tiềm năng, Mới, Thụ động, Có nguy cơ rời bỏ), "
+        "nhưng đây chỉ là <strong>thiết kế tham chiếu</strong> — không phải kết quả mô hình K-Means. Kết quả thực tế của mô hình là k=3 cụm.",
         type="warning",
     )
-    ref_groups = [
-        {"Nhóm": "VIP",                    "Mô tả": "Recency thấp, Frequency cao, Monetary cao",   "Hành động": "Duy trì quyền lợi, cá nhân hóa"},
-        {"Nhóm": "Trung thành",            "Mô tả": "Frequency cao, quay lại đều đặn",             "Hành động": "Chương trình loyalty"},
-        {"Nhóm": "Khách hàng tiềm năng",   "Mô tả": "Monetary cao nhưng Frequency trung bình",    "Hành động": "Upsell, cross-sell"},
-        {"Nhóm": "Khách hàng mới",         "Mô tả": "Recency thấp, Frequency thấp",                "Hành động": "Welcome offer"},
-        {"Nhóm": "Thụ động",               "Mô tả": "Recency cao, Frequency thấp",                 "Hành động": "Reactivation campaign"},
-        {"Nhóm": "Có nguy cơ rời bỏ",      "Mô tả": "Recency rất cao, Frequency giảm",             "Hành động": "Win-back campaign khẩn cấp"},
-    ]
-    st.dataframe(pd.DataFrame(ref_groups), use_container_width=True, hide_index=True)
 
-# ---------------------------------------------------------------------------
-# MODEL METRICS
-# ---------------------------------------------------------------------------
-if not metrics_df.empty:
-    with st.expander("📊 Model Metrics chi tiết", expanded=False):
-        st.dataframe(metrics_df, use_container_width=True)
+    if not dist_df.empty:
+        categories = ["Recency (ngày)", "Frequency (lần)", "Monetary (triệu đ)"]
+        fig_radar = go.Figure()
+        for idx, (_, row) in enumerate(dist_df.iterrows()):
+            r_val = float(row.get("avg_recency", 0) or 0)
+            f_val = float(row.get("avg_frequency", 0) or 0)
+            m_val = float(row.get("avg_monetary", 0) or 0) / 1_000_000
+            fig_radar.add_trace(go.Scatterpolar(
+                r=[r_val, f_val, m_val],
+                theta=categories,
+                fill="toself",
+                name=f"Cluster {row['cluster_id']}",
+                line=dict(color=CHART_PALETTE[idx % len(CHART_PALETTE)]),
+            ))
+        apply_chart_theme(fig_radar, title="RFM Radar Profile (k=3)", height=320)
+        fig_radar.update_layout(polar=dict(radialaxis=dict(visible=True)))
+        st.plotly_chart(fig_radar, use_container_width=True)
+
+    if not profile_df.empty:
+        st.markdown("**Bảng `rfm_cluster_profile` chi tiết:**")
+        data_table(profile_df, download_name="rfm_cluster_profile.csv", key="rfm_profile")
+
+    if not metrics_df.empty:
+        st.markdown("**Model Metrics (`model_metrics`):**")
+        st.dataframe(metrics_df, use_container_width=True, hide_index=True)

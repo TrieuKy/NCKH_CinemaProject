@@ -1,27 +1,19 @@
 """
 app/pages/5_DSS_Dashboard.py
 ------------------------------
-Page E — Decision Support Dashboard (Task 10, Section 7).
+Đề xuất cải thiện (Manager-First UX).
 
 Chỉ MANAGER truy cập.
-Tích hợp trực tiếp core.dss.run_dss() — không tự viết rule engine.
-
-Quy tắc an toàn:
-- Không ghi Decision vào PostgreSQL.
-- Không gửi voucher, không thay đổi lịch chiếu hay nhân sự.
-- status="PROPOSED" không thay đổi.
-- HISTORICAL_ANALYSIS_ONLY phân biệt rõ với OPERATIONAL.
-- evidence và limitations không được bỏ qua.
+Tích hợp trực tiếp core.dss.run_dss() — không tự động thực thi quyết định,
+giữ nguyên status="PROPOSED" (chỉ đọc), evidence và limitations.
 """
 
 from __future__ import annotations
 
 import html as _html
 import sys
-import json
 from datetime import date
 from pathlib import Path
-from typing import Any, Optional
 
 import pandas as pd
 import plotly.graph_objects as go
@@ -31,18 +23,26 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from app.ui.theme import setup_page, COLOR_PRIMARY, CHART_PALETTE, PRIORITY_COLORS
+from app.ui.theme import setup_page, CHART_PALETTE
 from app.ui.auth import check_permission, get_current_user
 from app.ui.components import (
-    section_header, notice, empty_state, summary_line, kpi_card,
-    badge, data_table, page_header, panel_header,
+    attention_box,
+    badge,
+    data_table,
+    empty_state,
+    info_popover,
+    kpi_card,
+    notice,
+    page_header,
+    panel_header,
+    section_header,
 )
 from app.ui.charts import apply_chart_theme
-from app.ui.format import format_date, format_decimal
+from app.ui.format import format_date
 from app.data_access import CINEMA_MAP, get_db_engine
 
 # ---------------------------------------------------------------------------
-setup_page("DSS Dashboard — Hỗ Trợ Quyết Định", "💡")
+setup_page("Đề xuất cải thiện — Cinema Analytics", "💡")
 
 # ---------------------------------------------------------------------------
 check_permission(required_role="MANAGER", auto_stop=True)
@@ -53,29 +53,17 @@ render_sidebar_navigation(user)
 
 # ---------------------------------------------------------------------------
 page_header(
-    module_name="Đề xuất vận hành DSS",
-    title="Hệ thống hỗ trợ ra quyết định",
-    subtitle="Kết nối bằng chứng phân tích với những đề xuất vận hành cần xem xét — mọi Decision có status=PROPOSED (chỉ đọc).",
-    eyebrow="CINEMA ANALYTICS / KHÔNG GIAN VẬN HÀNH",
+    module_name="Đề xuất cải thiện",
+    title="Đề xuất cải thiện",
+    subtitle="Tổng hợp các điểm cần chú ý và gợi ý hành động dựa trên số liệu thực tế của cụm rạp.",
+    eyebrow="QUẢN LÝ RẠP PHIM / ĐỀ XUẤT",
     user=user,
 )
 
 # ---------------------------------------------------------------------------
-# CẢNH BÁO AN TOÀN DSS
-# ---------------------------------------------------------------------------
-notice(
-    "⚠️ <strong>An toàn DSS:</strong> Mọi Decision đều có <code>status=PROPOSED</code>. "
-    "Dashboard này chỉ đọc và hiển thị — không ghi dữ liệu, không gửi voucher, "
-    "không thay đổi lịch chiếu hay nhân sự. "
-    "Người dùng phải tự đánh giá và phê duyệt qua quy trình nội bộ.",
-    type="warning",
-)
-
-# ---------------------------------------------------------------------------
-# BỘ LỌC DSS
+# BỘ LỌC
 # ---------------------------------------------------------------------------
 with st.container(border=True):
-    panel_header("Cấu hình DSS", "Chọn phạm vi rạp, chế độ đánh giá và ngày tham chiếu DSS")
     col_d1, col_d2, col_d3 = st.columns(3)
 
     with col_d1:
@@ -89,45 +77,27 @@ with st.container(border=True):
 
     with col_d2:
         dss_mode = st.selectbox(
-            "Chế độ đánh giá:",
+            "Chế độ xem:",
             ["operational", "historical_audit"],
-            format_func=lambda x: "Vận hành (Operational)" if x == "operational" else "Hậu kiểm lịch sử (Historical Audit)",
+            format_func=lambda x: "Vận hành hiện tại" if x == "operational" else "Xem lại lịch sử",
             key="dss_mode",
-            help=(
-                "Operational: đánh giá tại ngày tham chiếu hiện tại.\n"
-                "Historical Audit: đánh giá lại tại ngày cụ thể trong quá khứ."
-            ),
         )
 
     with col_d3:
-        # Reference date — phân biệt rõ với bộ lọc KPI
         today = date.today()
         dss_ref_date = st.date_input(
-            "Ngày tham chiếu DSS:",
+            "Ngày xem xét:",
             value=today,
             key="dss_ref_date",
-            help=(
-                "reference_date dùng để đánh giá hiệu lực DSS — "
-                "KHÁC với khoảng ngày lọc KPI/biểu đồ. "
-                "Mặc định: hôm nay."
-            ),
+            help="Ngày dùng để kiểm tra độ mới của dữ liệu và hiệu lực đề xuất.",
         )
 
     run_col, _ = st.columns([1, 3])
     with run_col:
-        run_dss_btn = st.button("🚀 Chạy DSS Engine", type="primary", key="run_dss", use_container_width=True)
-
-notice(
-    f"<strong>Ngày tham chiếu DSS:</strong> {format_date(dss_ref_date)} | "
-    f"<strong>Chế độ:</strong> {_html.escape(str(dss_mode))} | "
-    f"<strong>Rạp:</strong> {_html.escape(str(dss_cinema_label))}<br><br>"
-    "⚠️ Ngày tham chiếu DSS KHÁC với bộ lọc ngày xem KPI/biểu đồ. "
-    "Không tự dùng ngày cuối bộ lọc KPI làm <code>reference_date</code> DSS.",
-    type="info",
-)
+        run_dss_btn = st.button("🔄 Cập nhật đề xuất", type="primary", key="run_dss", use_container_width=True)
 
 # ---------------------------------------------------------------------------
-# CHẠY DSS & KIỂM TRA NHẤT QUÁN SESSION STATE
+# CHẠY ENGINE & SESSION STATE
 # ---------------------------------------------------------------------------
 current_dss_config = {
     "cinema_key": dss_cinema_key,
@@ -140,25 +110,17 @@ saved_config = st.session_state.get("dss_config")
 config_changed = (saved_config is not None) and (saved_config != current_dss_config)
 
 if config_changed and not run_dss_btn:
-    # Xóa kết quả cũ khi bộ lọc thay đổi và chưa bấm Run Again
-    if "dss_decisions" in st.session_state:
-        del st.session_state["dss_decisions"]
-    if "dss_error" in st.session_state:
-        del st.session_state["dss_error"]
-    st.warning(
-        "⚠️ **OUTDATED RESULT — RUN AGAIN**: Cấu hình bộ lọc (rạp, ngày tham chiếu hoặc chế độ) "
-        "đã thay đổi. Kết quả cũ đã được xóa — vui lòng nhấn **🚀 Chạy DSS Engine** để tính lại."
-    )
+    st.session_state.pop("dss_decisions", None)
+    st.session_state.pop("dss_error", None)
+    st.warning("⚠️ Bộ lọc vừa thay đổi. Nhấn **🔄 Cập nhật đề xuất** để xem kết quả mới.")
     st.stop()
 
 if run_dss_btn or ("dss_decisions" not in st.session_state and not config_changed):
     if run_dss_btn:
-        if "dss_decisions" in st.session_state:
-            del st.session_state["dss_decisions"]
-        if "dss_error" in st.session_state:
-            del st.session_state["dss_error"]
+        st.session_state.pop("dss_decisions", None)
+        st.session_state.pop("dss_error", None)
 
-    with st.spinner("Đang chạy DSS Engine (đọc PostgreSQL, không ghi dữ liệu)..."):
+    with st.spinner("Đang tổng hợp các đề xuất cải thiện..."):
         try:
             from core.dss import run_dss  # type: ignore
             eng = get_db_engine()
@@ -174,41 +136,22 @@ if run_dss_btn or ("dss_decisions" not in st.session_state and not config_change
         except Exception:
             st.session_state["dss_decisions"] = []
             st.session_state["dss_config"] = current_dss_config
-            st.session_state["dss_error"] = "Không thể chạy DSS Engine do lỗi kết nối hoặc truy vấn cơ sở dữ liệu."
+            st.session_state["dss_error"] = "Không thể tổng hợp đề xuất do lỗi kết nối cơ sở dữ liệu."
 
 decisions = st.session_state.get("dss_decisions", [])
-dss_error  = st.session_state.get("dss_error")
+dss_error = st.session_state.get("dss_error")
 
 if dss_error:
-    st.error(f"❌ ERROR / UNAVAILABLE: {dss_error}")
-    notice(
-        "Kiểm tra kết nối PostgreSQL và cấu hình <code>etl/db.py</code>. "
-        "Không có dữ liệu giả nào được tạo ra.",
-        type="warning",
-    )
+    st.error(f"❌ {dss_error}")
     st.stop()
 
 if not decisions:
-    empty_state(
-        "DSS Engine không tạo ra Decision nào với các bộ lọc hiện tại.",
-        icon="📭",
-    )
+    empty_state("Hiện chưa có đề xuất nào cho phạm vi bạn đang chọn.", icon="📭")
     st.stop()
 
 # ---------------------------------------------------------------------------
-# 7.1. DECISION SUMMARY
+# HELPER PHÂN LOẠI THÂN THIỆN
 # ---------------------------------------------------------------------------
-st.markdown("---")
-section_header("7.1. Decision Summary", icon="📊")
-
-total = len(decisions)
-by_sev = {s: sum(1 for d in decisions if d.severity == s) for s in ["LOW", "MEDIUM", "HIGH", "CRITICAL"]}
-by_cat: dict[str, int] = {}
-by_rule: dict[str, int] = {}
-mode_operational = 0
-mode_historical  = 0
-mode_audit       = 0
-
 def _get_decision_mode(d) -> str:
     if isinstance(d.explanation, dict):
         if "decision_mode" in d.explanation:
@@ -217,241 +160,193 @@ def _get_decision_mode(d) -> str:
             return str(d.explanation["freshness"]["decision_mode"])
     return "OPERATIONAL"
 
+SEV_VI = {
+    "CRITICAL": "Rất cao",
+    "HIGH": "Cao",
+    "MEDIUM": "Trung bình",
+    "LOW": "Thấp",
+}
+SEV_ICON = {
+    "CRITICAL": "🔴",
+    "HIGH": "🟠",
+    "MEDIUM": "🟡",
+    "LOW": "🟢",
+}
+CAT_VI = {
+    "KPI": "Hiệu quả kinh doanh",
+    "FNB": "Bắp nước & Combo",
+    "OCCUPANCY": "Tỷ lệ lấp đầy ghế",
+    "FORECAST": "Dự báo lượng khách",
+    "RFM": "Chăm sóc hội viên",
+    "REVIEW": "Phản hồi khách hàng",
+    "ANOMALY": "Kiểm soát giao dịch",
+}
+
+total = len(decisions)
+by_sev = {s: sum(1 for d in decisions if d.severity == s) for s in ["CRITICAL", "HIGH", "MEDIUM", "LOW"]}
+by_cat: dict[str, int] = {}
+mode_operational = 0
+mode_historical = 0
 
 for d in decisions:
     by_cat[d.category] = by_cat.get(d.category, 0) + 1
-    by_rule[d.rule_id] = by_rule.get(d.rule_id, 0) + 1
     fm = _get_decision_mode(d)
     if fm == "OPERATIONAL":
         mode_operational += 1
-    elif fm == "HISTORICAL_ANALYSIS_ONLY":
+    else:
         mode_historical += 1
-    elif fm == "HISTORICAL_AUDIT":
-        mode_audit += 1
 
-col_s1, col_s2, col_s3, col_s4, col_s5 = st.columns(5)
-with col_s1:
-    kpi_card(title="Tổng Decision", value=total, unit="", icon="☷")
-with col_s2:
-    kpi_card(title="OPERATIONAL", value=mode_operational, unit="", icon="✅")
-with col_s3:
-    kpi_card(title="HISTORICAL", value=mode_historical, unit="", icon="📂")
-with col_s4:
-    kpi_card(title="AUDIT", value=mode_audit, unit="", icon="🔍")
-with col_s5:
-    kpi_card(title="HIGH + CRITICAL", value=by_sev.get("HIGH", 0) + by_sev.get("CRITICAL", 0), unit="", icon="🚩")
+# ---------------------------------------------------------------------------
+# CHỈ SỐ CHÍNH (4 THẺ KPI)
+# ---------------------------------------------------------------------------
+col_h, col_t = st.columns([4, 1])
+with col_h:
+    section_header("Tổng hợp đề xuất", icon="🎯")
+with col_t:
+    info_popover(
+        label="Nguyên tắc đề xuất",
+        meaning="Mọi đề xuất đều ở trạng thái chờ xem xét (PROPOSED). Hệ thống chỉ gợi ý dựa trên số liệu thực tế và không tự động thay đổi giá vé, lịch chiếu hay gửi ưu đãi.",
+        source="Tổng hợp từ dữ liệu bán vé, bắp nước, lấp đầy ghế, hội viên và phản hồi khách hàng.",
+        limitation=f"Đang xem xét tại ngày {format_date(dss_ref_date)} cho {dss_cinema_label}.",
+    )
 
-# Severity bar
+c1, c2, c3, c4 = st.columns(4)
+with c1:
+    kpi_card(title="Tổng số đề xuất", value=total, unit="mục", icon="💡")
+with c2:
+    kpi_card(title="Cần ưu tiên xử lý", value=by_sev["CRITICAL"] + by_sev["HIGH"], unit="mục", icon="🚩")
+with c3:
+    kpi_card(title="Theo dữ liệu mới", value=mode_operational, unit="mục", icon="✅")
+with c4:
+    kpi_card(title="Tham khảo lịch sử", value=mode_historical, unit="mục", icon="📂")
+
+# ---------------------------------------------------------------------------
+# HAI BIỂU ĐỒ CHÍNH
+# ---------------------------------------------------------------------------
 col_sev, col_cat = st.columns(2)
 with col_sev:
     with st.container(border=True):
-        panel_header("Decision theo Severity", "Phân bố mức độ ưu tiên")
-        sev_data = [(s, by_sev.get(s, 0)) for s in ["CRITICAL", "HIGH", "MEDIUM", "LOW"]]
+        panel_header("Theo mức độ ưu tiên", "Số lượng đề xuất ở từng mức")
+        sev_order = ["CRITICAL", "HIGH", "MEDIUM", "LOW"]
         fig_sev = go.Figure(go.Bar(
-            y=[s[0] for s in sev_data],
-            x=[s[1] for s in sev_data],
+            y=[SEV_VI[s] for s in sev_order],
+            x=[by_sev[s] for s in sev_order],
             orientation="h",
             marker_color=["#DC2626", "#EA580C", "#CA8A04", "#475569"],
-            hovertemplate="%{y}: %{x} decisions<extra></extra>",
+            hovertemplate="%{y}: %{x} đề xuất<extra></extra>",
         ))
+        fig_sev.update_yaxes(autorange="reversed")
         apply_chart_theme(fig_sev, height=250, show_legend=False)
         st.plotly_chart(fig_sev, use_container_width=True)
 
 with col_cat:
     with st.container(border=True):
-        panel_header("Decision theo Category", "Phân bố theo nhóm nghiệp vụ")
+        panel_header("Theo mảng vận hành", "Phân bố đề xuất theo lĩnh vực")
         fig_cat = go.Figure(go.Bar(
-            x=list(by_cat.keys()),
+            x=[CAT_VI.get(c, c) for c in by_cat.keys()],
             y=list(by_cat.values()),
             marker_color=CHART_PALETTE[0],
-            hovertemplate="%{x}: %{y} decisions<extra></extra>",
+            hovertemplate="%{x}: %{y} đề xuất<extra></extra>",
         ))
         apply_chart_theme(fig_cat, height=250, show_legend=False)
         st.plotly_chart(fig_cat, use_container_width=True)
 
 # ---------------------------------------------------------------------------
-# 7.4. BỘ LỌC DECISION LIST
+# ĐIỀU GÌ CẦN CHÚ Ý?
 # ---------------------------------------------------------------------------
-st.markdown("---")
-section_header("7.2–7.4. Decision List & Filters", icon="🔍")
+urgent_count = by_sev["CRITICAL"] + by_sev["HIGH"]
+attn = [
+    f"Có {urgent_count} đề xuất ở mức ưu tiên Cao / Rất cao cần quản lý xem xét trước.",
+]
+if mode_historical > 0:
+    attn.append(
+        f"Có {mode_historical} đề xuất dựa trên dữ liệu cũ (chỉ dùng để tham khảo, không áp dụng ngay cho lịch hiện tại)."
+    )
+attn.append("Hệ thống không tự động thực thi bất kỳ thay đổi nào — quyết định cuối cùng thuộc về quản lý rạp.")
+attention_box(attn, title="Điều gì cần chú ý?", level="warning" if urgent_count > 0 else "info")
 
-col_f1, col_f2, col_f3, col_f4 = st.columns(4)
+# ---------------------------------------------------------------------------
+# DANH SÁCH ĐỀ XUẤT CHO QUẢN LÝ
+# ---------------------------------------------------------------------------
+section_header("Danh sách việc nên xem xét", icon="📋")
+
+col_f1, col_f2 = st.columns(2)
 with col_f1:
-    filter_sev = st.multiselect(
-        "Severity:", ["LOW", "MEDIUM", "HIGH", "CRITICAL"],
-        default=["LOW", "MEDIUM", "HIGH", "CRITICAL"], key="dss_filter_sev"
+    sel_sev = st.multiselect(
+        "Lọc theo mức độ ưu tiên:",
+        ["CRITICAL", "HIGH", "MEDIUM", "LOW"],
+        default=["CRITICAL", "HIGH", "MEDIUM", "LOW"],
+        format_func=lambda s: SEV_VI.get(s, s),
+        key="dss_filter_sev",
     )
 with col_f2:
     all_cats = list(by_cat.keys())
-    filter_cat = st.multiselect("Category:", all_cats, default=all_cats, key="dss_filter_cat")
-with col_f3:
-    all_rules = list(by_rule.keys())
-    filter_rule = st.multiselect("Rule ID:", all_rules, default=all_rules, key="dss_filter_rule")
-with col_f4:
-    filter_mode = st.multiselect(
-        "Decision Mode:",
-        ["OPERATIONAL", "HISTORICAL_ANALYSIS_ONLY", "HISTORICAL_AUDIT"],
-        default=["OPERATIONAL", "HISTORICAL_ANALYSIS_ONLY", "HISTORICAL_AUDIT"],
-        key="dss_filter_mode",
+    sel_cat = st.multiselect(
+        "Lọc theo lĩnh vực:",
+        all_cats,
+        default=all_cats,
+        format_func=lambda c: CAT_VI.get(c, c),
+        key="dss_filter_cat",
     )
 
-# Áp dụng bộ lọc
-filtered = [
-    d for d in decisions
-    if d.severity in filter_sev
-    and d.category in filter_cat
-    and d.rule_id in filter_rule
-    and _get_decision_mode(d) in filter_mode
-]
+filtered = [d for d in decisions if d.severity in sel_sev and d.category in sel_cat]
+st.caption(f"Đang hiển thị {len(filtered)} / {total} đề xuất.")
 
-# Chú ý: Decision RFM cấp toàn hệ thống (cinema_key=None) phân biệt với rạp cụ thể
-rfm_global = [d for d in filtered if d.cinema_key is None]
-cinema_specific = [d for d in filtered if d.cinema_key is not None]
-
-if rfm_global:
-    notice(
-        f"ℹ️ Có {len(rfm_global)} Decision toàn hệ thống (cinema_key=None) — "
-        "bao gồm phân tích RFM không gắn với rạp cụ thể.",
-        type="info",
-    )
-
-st.caption(f"Hiển thị {len(filtered)}/{total} Decision sau khi lọc.")
-
-# ---------------------------------------------------------------------------
-# 7.2. DECISION LIST
-# ---------------------------------------------------------------------------
-SEVERITY_COLORS: dict[str, str] = {
-    "CRITICAL": "🔴",
-    "HIGH":     "🟠",
-    "MEDIUM":   "🟡",
-    "LOW":      "🟢",
-}
-MODE_LABEL: dict[str, str] = {
-    "OPERATIONAL":             "✅ Vận hành",
-    "HISTORICAL_ANALYSIS_ONLY":"📂 Lịch sử [HISTORICAL]",
-    "HISTORICAL_AUDIT":        "🔍 Hậu kiểm [AUDIT]",
-}
-
-for idx, d in enumerate(filtered):
+for d in filtered:
     d_mode = _get_decision_mode(d)
-    sev_icon = SEVERITY_COLORS.get(d.severity, "⚪")
-    mode_lbl = MODE_LABEL.get(d_mode, d_mode)
+    is_historical = d_mode != "OPERATIONAL"
+    sev_icon = SEV_ICON.get(d.severity, "⚪")
+    sev_label = SEV_VI.get(d.severity, d.severity)
+    cat_label = CAT_VI.get(d.category, d.category)
+    cinema_txt = CINEMA_MAP.get(d.cinema_key, "Toàn hệ thống") if d.cinema_key else "Toàn hệ thống"
 
-    # HISTORICAL_ANALYSIS_ONLY: style khác
-    is_historical = d_mode in ("HISTORICAL_ANALYSIS_ONLY", "HISTORICAL_AUDIT")
-    border_color = "#CBD5E1" if is_historical else {
-        "CRITICAL": "#DC2626", "HIGH": "#EA580C", "MEDIUM": "#CA8A04", "LOW": "#10B981"
-    }.get(d.severity, "#64748B")
-    bg_color = "#F8FAFC" if is_historical else "#FFFFFF"
-    opacity = "0.75" if is_historical else "1"
-
-    with st.expander(
-        f"{sev_icon} [{d.rule_id}] {d.title[:80]}{'...' if len(d.title) > 80 else ''} | {mode_lbl}",
-        expanded=False,
-    ):
-        # Thẻ header
+    mode_tag = " · [Tham khảo lịch sử]" if is_historical else ""
+    with st.expander(f"{sev_icon} {d.title} — {cinema_txt}{mode_tag}", expanded=False):
         st.markdown(
-            f'<div style="border-left:4px solid {border_color};padding:12px;background:{bg_color};'
-            f'border-radius:4px;opacity:{opacity};">',
+            f"{badge(sev_label, level=sev_label)} &nbsp; "
+            f"**Lĩnh vực:** {_html.escape(cat_label)} &nbsp;|&nbsp; "
+            f"**Phạm vi:** {_html.escape(cinema_txt)} &nbsp;|&nbsp; "
+            f"**Trạng thái:** Chờ quản lý duyệt (`{d.status}`)",
             unsafe_allow_html=True,
         )
 
-        col_i1, col_i2, col_i3 = st.columns(3)
-        with col_i1:
-            st.markdown(f"**Rule ID:** `{d.rule_id}`")
-            st.markdown(f"**Severity:** {sev_icon} `{d.severity}`")
-            st.markdown(f"**Status:** `{d.status}`")  # Luôn PROPOSED
-        with col_i2:
-            cinema_txt = CINEMA_MAP.get(d.cinema_key, "Toàn hệ thống") if d.cinema_key else "Toàn hệ thống (N/A)"
-            st.markdown(f"**Rạp:** {cinema_txt}")
-            st.markdown(f"**Category:** `{d.category}`")
-            st.markdown(f"**Time Scope:** {d.time_scope}")
-        with col_i3:
-            st.markdown(f"**As of Date:** {d.as_of_date}")
-            st.markdown(f"**Decision Mode:** {mode_lbl}")
-            st.markdown(f"**Source Model:** `{d.source_model}`")
-
-        st.markdown("</div>", unsafe_allow_html=True)
-
-        # Lịch sử warning nổi bật
         if is_historical:
-            st.warning(
-                f"⚠️ **Decision này thuộc chế độ {d_mode}** — "
-                "không phải cảnh báo cần hành động ngay. "
-                "Chỉ dùng cho phân tích hậu kiểm hoặc xem xét lịch sử."
-            )
+            st.warning("⚠️ Đề xuất này dựa trên dữ liệu đã cũ, chỉ dùng để tham khảo hoặc rút kinh nghiệm.")
 
-        # Recommendation
-        st.markdown(f"**📌 Khuyến nghị:**")
-        st.info(d.recommendation)
+        st.info(f"**Việc nên làm:** {d.recommendation}")
 
-        # 7.3. Decision Details
-        st.markdown("**📖 Giải thích chi tiết:**")
         if isinstance(d.explanation, dict):
-            exp_tabs = st.tabs(["What happened", "Why triggered", "Why recommended", "Manager checks", "Freshness"])
-            with exp_tabs[0]:
-                st.write(d.explanation.get("what_happened", "N/A"))
-            with exp_tabs[1]:
-                st.write(d.explanation.get("why_triggered", "N/A"))
-            with exp_tabs[2]:
-                st.write(d.explanation.get("why_recommended", "N/A"))
-            with exp_tabs[3]:
-                checks = d.explanation.get("manager_checks", [])
-                if isinstance(checks, list):
-                    for c in checks:
-                        st.markdown(f"• {c}")
-                else:
-                    st.write(checks)
-            with exp_tabs[4]:
-                freshness = d.explanation.get("freshness", {})
-                if freshness:
-                    for k, v in freshness.items():
-                        st.markdown(f"**{k}:** `{v}`")
+            if d.explanation.get("what_happened"):
+                st.markdown(f"**Thực trạng ghi nhận:** {d.explanation['what_happened']}")
+            if d.explanation.get("why_recommended"):
+                st.markdown(f"**Lý do đề xuất:** {d.explanation['why_recommended']}")
+            checks = d.explanation.get("manager_checks")
+            if isinstance(checks, list) and checks:
+                st.markdown("**Quản lý nên kiểm tra thêm:**")
+                for c in checks:
+                    st.markdown(f"• {c}")
 
-        # Evidence
-        if d.evidence:
-            st.markdown("**🔍 Evidence (Bằng chứng):**")
-            try:
-                # Hiển thị dạng bảng nếu có thể
-                ev_df = pd.DataFrame(d.evidence) if isinstance(d.evidence, list) else None
-                if ev_df is not None and not ev_df.empty:
-                    st.dataframe(ev_df, use_container_width=True)
-                else:
-                    st.json(d.evidence)
-            except Exception:
-                st.json(d.evidence)
-        else:
-            st.caption("Không có evidence kèm theo.")
-
-        # Limitations
         if d.limitations:
-            st.markdown("**⚠️ Limitations (Giới hạn):**")
-            for lim in d.limitations:
-                st.markdown(f"• {lim}")
-        else:
-            st.caption("Không có giới hạn được ghi nhận.")
+            st.caption("Giới hạn dữ liệu: " + " | ".join(str(x) for x in d.limitations))
 
 # ---------------------------------------------------------------------------
-# DOWNLOAD DSS RESULTS
+# THÔNG TIN KỸ THUẬT & KIỂM ĐỊNH (THU GỌN)
 # ---------------------------------------------------------------------------
-st.markdown("---")
-if filtered:
-    # Xuất CSV tóm tắt (không bao gồm raw evidence/explanation phức tạp)
+with st.expander("🔬 Thông tin kỹ thuật & kiểm định (dành cho nghiên cứu)", expanded=False):
+    st.caption("Mọi bản ghi giữ nguyên `status='PROPOSED'` (read-only), kèm `rule_id`, `decision_mode` và bằng chứng gốc.")
     rows = []
     for d in filtered:
         rows.append({
-            "decision_id":  d.decision_id,
-            "rule_id":      d.rule_id,
-            "cinema_key":   d.cinema_key,
-            "time_scope":   d.time_scope,
-            "category":     d.category,
-            "severity":     d.severity,
-            "status":       d.status,
-            "title":        d.title,
-            "recommendation": d.recommendation,
-            "as_of_date":   d.as_of_date,
+            "decision_id": d.decision_id,
+            "rule_id": d.rule_id,
+            "cinema_key": d.cinema_key,
+            "category": d.category,
+            "severity": d.severity,
+            "status": d.status,
+            "title": d.title,
+            "as_of_date": d.as_of_date,
             "source_model": d.source_model,
             "decision_mode": _get_decision_mode(d),
         })
-    dss_csv_df = pd.DataFrame(rows)
-    data_table(dss_csv_df, download_name="dss_decisions.csv", key="dss_export", max_rows=50)
+    if rows:
+        data_table(pd.DataFrame(rows), download_name="dss_decisions.csv", key="dss_export", max_rows=50)

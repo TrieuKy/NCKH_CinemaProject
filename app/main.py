@@ -302,20 +302,21 @@ def render_sidebar_navigation(user: dict[str, Any]) -> None:
             unsafe_allow_html=True,
         )
 
-        st.markdown('<div class="sidebar-section-label">KHÔNG GIAN PHÂN TÍCH</div>', unsafe_allow_html=True)
+        st.markdown('<div class="sidebar-section-label">QUẢN LÝ RẠP PHIM</div>', unsafe_allow_html=True)
 
         # Điều hướng danh mục theo vai trò (Server-side RBAC)
         if role == "STAFF":
-            st.page_link("pages/4_Review_Analytics.py", label="Phân tích đánh giá")
-            st.page_link("pages/0_Thu_vien_thanh_phan.py", label="Thư viện thành phần")
+            st.page_link("pages/4_Review_Analytics.py", label="Phản hồi khách hàng")
         else:
-            st.page_link("pages/1_KPI_Dashboard.py",    label="Tổng quan KPI")
-            st.page_link("pages/2_RFM_Segmentation.py", label="Phân khúc khách hàng RFM")
-            st.page_link("pages/3_Forecasting.py",      label="Dự báo nhu cầu vé")
-            st.page_link("pages/4_Review_Analytics.py", label="Phân tích đánh giá")
+            st.page_link("pages/1_KPI_Dashboard.py",    label="Tổng quan kinh doanh")
+            st.page_link("pages/2_RFM_Segmentation.py", label="Nhóm khách hàng")
+            st.page_link("pages/3_Forecasting.py",      label="Dự báo lượng khách")
+            st.page_link("pages/4_Review_Analytics.py", label="Phản hồi khách hàng")
+            st.page_link("pages/5_DSS_Dashboard.py",    label="Đề xuất cải thiện")
+            st.page_link("pages/6_What_If_Analysis.py", label="Mô phỏng kinh doanh")
+
+            st.markdown('<div class="sidebar-section-label">NGHIÊN CỨU & KIỂM ĐỊNH</div>', unsafe_allow_html=True)
             st.page_link("pages/7_NLP_Model_Evaluation.py", label="Đánh giá mô hình NLP")
-            st.page_link("pages/5_DSS_Dashboard.py",    label="Đề xuất vận hành DSS")
-            st.page_link("pages/6_What_If_Analysis.py", label="Mô phỏng What-If")
             st.page_link("pages/0_Thu_vien_thanh_phan.py", label="Thư viện thành phần")
 
         # Khối thông tin không gian nghiên cứu
@@ -396,35 +397,35 @@ def render_home_page(user: dict[str, Any]) -> None:
     except Exception:
         notice("⚠️ Không thể kiểm tra kết nối PostgreSQL.", type="warning")
 
-    notice(
-        "Task 10 — Dashboard đã tích hợp dữ liệu thực từ PostgreSQL. "
-        "Chọn trang nghiệp vụ từ sidebar để xem dữ liệu.",
-        type="info",
-    )
-
     # Các nút điều hướng nhanh theo vai trò
     if role == "MANAGER":
-        st.markdown("#### 🚀 Truy cập nhanh:")
+        notice(
+            "Chọn một chức năng bên dưới hoặc ở thanh bên trái để theo dõi tình hình kinh doanh, "
+            "phản hồi khách hàng và các đề xuất cải thiện cho cụm rạp.",
+            type="info",
+        )
+        st.markdown("#### Truy cập nhanh")
         c1, c2, c3, c4, c5, c6 = st.columns(6)
         with c1:
-            st.page_link("pages/1_KPI_Dashboard.py",    label="📊 KPI Dashboard")
+            st.page_link("pages/1_KPI_Dashboard.py",    label="📊 Tổng quan kinh doanh")
         with c2:
-            st.page_link("pages/2_RFM_Segmentation.py", label="👥 RFM Segments")
+            st.page_link("pages/2_RFM_Segmentation.py", label="👥 Nhóm khách hàng")
         with c3:
-            st.page_link("pages/3_Forecasting.py",      label="📈 Forecasting")
+            st.page_link("pages/3_Forecasting.py",      label="📈 Dự báo lượng khách")
         with c4:
-            st.page_link("pages/4_Review_Analytics.py", label="⭐ Reviews")
+            st.page_link("pages/4_Review_Analytics.py", label="⭐ Phản hồi khách hàng")
         with c5:
-            st.page_link("pages/5_DSS_Dashboard.py",    label="💡 DSS")
+            st.page_link("pages/5_DSS_Dashboard.py",    label="💡 Đề xuất cải thiện")
         with c6:
-            st.page_link("pages/6_What_If_Analysis.py", label="🎛️ What-If")
+            st.page_link("pages/6_What_If_Analysis.py", label="🎛️ Mô phỏng kinh doanh")
     else:
-        st.markdown("#### 🚀 Truy cập nhanh:")
-        c1, c2 = st.columns(2)
-        with c1:
-            st.page_link("pages/4_Review_Analytics.py", label="⭐ Review Analytics")
-        with c2:
-            st.page_link("pages/0_Thu_vien_thanh_phan.py", label="🧩 Thư viện thành phần")
+        notice(
+            "Bạn đang ở không gian làm việc dành cho nhân viên rạp. "
+            "Chọn mục bên dưới để xem và theo dõi phản hồi khách hàng tại rạp được phân công.",
+            type="info",
+        )
+        st.markdown("#### Truy cập nhanh")
+        st.page_link("pages/4_Review_Analytics.py", label="⭐ Phản hồi khách hàng")
 
     st.markdown("---")
     st.markdown("#### 🛠️ Trải nghiệm thanh bộ lọc chuẩn:")
