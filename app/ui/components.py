@@ -200,31 +200,15 @@ def kpi_card(
     safe_val = _html.escape(str(val_str))
     safe_help = _html.escape(str(card_help), quote=True) if card_help else ""
     help_attr = f'title="{safe_help}"' if safe_help else ""
+    help_icon = "<span style='cursor:help; font-size:12px; color:#94A3B8;'>ⓘ</span>" if safe_help else ""
 
-    if icon:
-        safe_icon = _html.escape(str(icon))
-        top_html = f"""
-        <div class="kpi-card-top">
-            <span class="kpi-icon-badge">{safe_icon}</span>
-            {"<span style='cursor:help; font-size:13px; color:#94A3B8;'>ⓘ</span>" if safe_help else ""}
-        </div>
-        <div class="kpi-title"><span>{safe_title}</span></div>
-        """
-    else:
-        top_html = f"""
-        <div class="kpi-title">
-            <span>{safe_title}</span>
-            {"<span style='cursor:help; font-size:12px;'>ⓘ</span>" if safe_help else ""}
-        </div>
-        """
-
-    html = f"""
-    <div class="kpi-card" {help_attr}>
-        {top_html}
-        <div class="kpi-value">{safe_val}</div>
-        {delta_html}
-    </div>
-    """
+    html = (
+        f'<div class="kpi-card" {help_attr}>'
+        f'<div class="kpi-title"><span>{safe_title}</span>{help_icon}</div>'
+        f'<div class="kpi-value">{safe_val}</div>'
+        f'{delta_html}'
+        f'</div>'
+    )
     st.markdown(html, unsafe_allow_html=True)
 
 
@@ -299,11 +283,10 @@ def data_source_tag(source: str = "MOCK") -> str:
 
 def section_header(title: str, subtitle: str | None = None, icon: str | None = None) -> None:
     """Hiển thị tiêu đề phân mục có đường kẻ ngăn cách nhẹ."""
-    icon_part = f"<span>{_html.escape(str(icon))}</span> " if icon else ""
     sub_part = f'<div class="section-subtitle">{_html.escape(str(subtitle))}</div>' if subtitle else ""
     html = f"""
     <div class="section-header-box">
-        <h3 class="section-title">{icon_part}{_html.escape(str(title))}</h3>
+        <h3 class="section-title">{_html.escape(str(title))}</h3>
         {sub_part}
     </div>
     """
@@ -403,33 +386,29 @@ def notice(message: str, type: str = "info") -> None:
     t = type.lower()
     if t in ("error", "danger", "critical"):
         cls_name = "notice-danger"
-        icon = "⚠️ "
     elif t in ("warning", "warn"):
         cls_name = "notice-warning"
-        icon = "⚡ "
     elif t in ("success", "ok"):
         cls_name = "notice-success"
-        icon = "✅ "
     else:
         cls_name = "notice-info"
-        icon = "ℹ️ "
 
-    html = f'<div class="notice-box {cls_name}">{icon}{message}</div>'
+    html = f'<div class="notice-box {cls_name}">{message}</div>'
     st.markdown(html, unsafe_allow_html=True)
 
 
 def empty_state(
     message: str = "Không tìm thấy dữ liệu phù hợp với bộ lọc hiện tại.",
-    icon: str = "📭",
+    icon: str = "",
     action_label: str | None = None,
     on_action: Callable[[], None] | None = None,
 ) -> None:
     """Hiển thị khi danh sách hoặc bảng trả về rỗng."""
+    safe_msg = _html.escape(str(message))
     st.markdown(
         f"""
         <div class="empty-box">
-            <div class="empty-box-icon">{icon}</div>
-            <div class="empty-box-text">{message}</div>
+            <div class="empty-box-text">{safe_msg}</div>
         </div>
         """,
         unsafe_allow_html=True,

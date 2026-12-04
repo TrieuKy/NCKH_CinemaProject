@@ -70,17 +70,33 @@ page_header(
 )
 
 # ---------------------------------------------------------------------------
-# CẢNH BÁO KHOA HỌC
+# CẢNH BÁO KHOA HỌC (CẬP NHẬT ĐÚNG TRẠNG THÁI ANN_01 & TÁCH BIỆT NGUỒN)
 # ---------------------------------------------------------------------------
+session_nlp_eval = st.session_state.get("nlp_eval_result")
+if session_nlp_eval and "sentiment" in session_nlp_eval:
+    _sess_status = str(session_nlp_eval.get("status", "PRELIMINARY_EVALUATION"))
+    _sess_official = bool(session_nlp_eval.get("is_official_result", False))
+    _sess_acc = session_nlp_eval["sentiment"].get("accuracy")
+    _sess_n = session_nlp_eval.get("n_annotated", 0)
+    session_eval_line = (
+        f"3. <b>Kết quả đánh giá tải lên trong phiên hiện tại:</b> "
+        f"{_sess_n} mẫu hợp lệ, Accuracy = {_sess_acc}, trạng thái <code>{_html.escape(_sess_status)}</code> "
+        f"(<code>is_official_result = {_sess_official}</code>)."
+    )
+else:
+    session_eval_line = (
+        "3. <b>Kết quả đánh giá trong phiên hiện tại:</b> Chưa có tệp đánh giá mới nào được chạy trong phiên làm việc này."
+    )
+
 notice(
-    "**Lưu ý khoa học:**\n"
-    "- Nhãn sentiment (positive/neutral/negative) là **kết quả dự đoán của mô hình NLP**, "
-    "không phải nhãn người gán.\n"
-    "- Human Ground Truth annotation chưa hoàn thành → "
-    "**không có F1 score chính thức** cho mô hình NLP.\n"
-    "- Các trường `root_causes`, `quick_win`, `kpi_target` trong insights là template tham chiếu, "
-    "không phải kết quả suy luận nguyên nhân của AI.\n"
-    "- Review hiện chỉ có dữ liệu tại CN01 (CGV Landmark 81).",
+    "<b>Lưu ý khoa học (Tách biệt dữ liệu vận hành &amp; kiểm định):</b><br>"
+    "1. <b>Dự đoán vận hành (PostgreSQL <code>sentiment_final</code>):</b> Nhãn cảm xúc trên review vận hành là dự đoán của mô hình NLP (không phải mọi review vận hành đều có nhãn tham chiếu từ người gán nhãn).<br>"
+    "2. <b>Đánh giá sơ bộ đã ghi nhận (<code>ANN_01</code>):</b> Đã hoàn thành <b>165/165</b> đánh giá văn bản "
+    "(Sentiment Accuracy = <b>0.7091</b>, Sentiment Macro-F1 = <b>0.6239</b>, Topic Micro-F1 = <b>0.6228</b>, "
+    "trạng thái <code>PRELIMINARY_EVALUATION</code>, <code>is_official_result = False</code>). "
+    "Hiện <b>chưa có Gold Standard hai người xác nhận</b> và <b>chưa có chỉ số Cohen's Kappa</b>.<br>"
+    f"{session_eval_line}<br>"
+    "• Các trường <code>root_causes</code>, <code>quick_win</code>, <code>kpi_target</code> trong insights là template tham chiếu; dữ liệu review hiện chỉ bao phủ <b>CN01 (CGV Landmark 81)</b>.",
     type="warning",
 )
 
@@ -211,8 +227,9 @@ with col_sent:
                 )
                 st.plotly_chart(fig_sent, use_container_width=True)
                 notice(
-                    "⚠️ Nhãn sentiment là **kết quả dự đoán NLP** (chưa có human ground truth). "
-                    "Không dùng làm chỉ số đo lường chính thức.",
+                    "Nhãn sentiment trên biểu đồ là dự đoán vận hành từ PostgreSQL (<code>sentiment_final</code>). "
+                    "Đánh giá sơ bộ trên <code>ANN_01</code> (165/165 mẫu, <code>PRELIMINARY_EVALUATION</code>, "
+                    "<code>is_official_result = False</code>) chưa có Gold Standard hai người xác nhận.",
                     type="warning",
                 )
             else:
@@ -245,10 +262,9 @@ with col_tbl:
             st.page_link(
                 "pages/7_NLP_Model_Evaluation.py",
                 label="Xem đánh giá mô hình NLP →",
-                icon=":material/analytics:",
             )
         else:
-            st.info("🔒 Chỉ MANAGER được truy cập trang Đánh giá mô hình NLP.")
+            st.info("Chỉ MANAGER được truy cập trang Đánh giá mô hình NLP.")
 
 # ---------------------------------------------------------------------------
 # TOPIC DISTRIBUTION

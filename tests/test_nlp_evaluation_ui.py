@@ -156,3 +156,30 @@ def test_safe_rendering_html_escaping_and_unverified_cinema_scope(tmp_path: Path
     assert "Chưa xác minh (schema 6 cột không có cinema_key)" in all_md
     assert "<script>alert(1)</script>" not in all_md
     assert any("<script>alert(1)</script>" in t.value for t in at.text)
+
+
+def test_review_analytics_scientific_warning_and_role_isolation() -> None:
+    for role, ckey in [("MANAGER", None), ("STAFF", 1)]:
+        at = AppTest.from_file("app/main.py", default_timeout=20)
+        at.session_state["logged_in"] = True
+        at.session_state["user"] = {
+            "user_id": f"u-{role}",
+            "username": f"user_{role.lower()}",
+            "role": role,
+            "cinema_key": ckey,
+            "login_time": datetime.now(),
+        }
+        at.session_state["login_time"] = datetime.now()
+        at.run()
+        at.switch_page("pages/4_Review_Analytics.py").run()
+        assert not at.exception
+        all_md = "\n".join(m.value for m in at.markdown)
+        assert "ANN_01" in all_md
+        assert "165/165" in all_md
+        assert "0.7091" in all_md
+        assert "0.6239" in all_md
+        assert "0.6228" in all_md
+        assert "PRELIMINARY_EVALUATION" in all_md
+        assert "is_official_result = False" in all_md
+        assert "chưa hoàn thành" not in all_md.lower()
+        assert "chưa có human ground truth" not in all_md.lower()

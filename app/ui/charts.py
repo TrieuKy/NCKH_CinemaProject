@@ -54,11 +54,11 @@ def apply_chart_theme(
             size=12,
         ),
         title=dict(
-            text=title or "",
+            text=title,
             font=dict(size=15, color=COLOR_TEXT_MAIN, weight=600),
             x=0.01,
             y=0.96,
-        ) if title else None,
+        ) if title else dict(text=""),
         margin=dict(l=45, r=25, t=55 if title else 25, b=45),
         showlegend=show_legend,
         legend=dict(
