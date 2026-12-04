@@ -11,22 +11,22 @@ import streamlit as st
 # 1. BẢNG MÃ MÀU CHUẨN (MỤC 2.1)
 # =============================================================================
 
-# Màu chủ đạo (Brand / Primary)
-COLOR_PRIMARY = "#E50914"        # Đỏ rạp phim / CGV Red
-COLOR_PRIMARY_DARK = "#B91C1C"   # Đỏ đậm nhấn
-COLOR_PRIMARY_LIGHT = "#FEE2E2"  # Đỏ nhạt nền
+# Màu chủ đạo (Brand / Primary — Figma Make Blue Palette)
+COLOR_PRIMARY = "#2563EB"        # Blue 600
+COLOR_PRIMARY_DARK = "#1D4ED8"   # Blue 700
+COLOR_PRIMARY_LIGHT = "#EFF6FF"  # Blue 50
 
 # Màu phụ & Nền trung tính (Neutrals)
-COLOR_SECONDARY = "#1E293B"      # Xanh than đậm (Slate 800)
+COLOR_SECONDARY = "#1E293B"      # Slate 800
 COLOR_SECONDARY_LIGHT = "#334155"# Slate 700
-COLOR_BG_MAIN = "#FFFFFF"        # Nền trang chính
+COLOR_BG_MAIN = "#F7F9FC"        # Nền trang chính Figma
 COLOR_BG_SECONDARY = "#F8FAFC"   # Nền khối / phụ (Slate 50)
-COLOR_BG_CARD = "#FFFFFF"        # Nền thẻ KPI
+COLOR_BG_CARD = "#FFFFFF"        # Nền thẻ KPI / Card
 COLOR_BORDER = "#E2E8F0"         # Viền nhẹ (Slate 200)
 
 # Màu chữ (Typography)
-COLOR_TEXT_MAIN = "#1E293B"      # Văn bản chính
-COLOR_TEXT_MUTED = "#64748B"     # Văn bản thứ cấp (Slate 500)
+COLOR_TEXT_MAIN = "#334155"      # Văn bản chính (Slate 700)
+COLOR_TEXT_MUTED = "#475569"     # Văn bản thứ cấp (Slate 600)
 COLOR_TEXT_LIGHT = "#94A3B8"     # Chú thích mờ (Slate 400)
 COLOR_TEXT_WHITE = "#FFFFFF"
 
@@ -69,16 +69,16 @@ DATA_SOURCE_COLORS = {
     "SYSTEM": {"bg": "#ECFDF5", "text": "#047857", "border": "#A7F3D0"},
 }
 
-# Bảng màu phân loại cho đồ thị (Categorical Palette)
+# Bảng màu phân loại cho đồ thị (Figma Blue / Sky / Indigo / Amber / Emerald)
 CHART_PALETTE = [
-    "#E50914",  # Đỏ rạp phim
-    "#1E293B",  # Xanh than
-    "#3B82F6",  # Xanh lam
-    "#10B981",  # Xanh ngọc
-    "#F59E0B",  # Vàng hổ phách
-    "#8B5CF6",  # Tím violet
-    "#EC4899",  # Hồng sẫm
-    "#14B8A6",  # Xanh mòng két
+    "#2563EB",  # Blue 600
+    "#60A5FA",  # Sky 400
+    "#A5B4FC",  # Indigo 300
+    "#F59E0B",  # Amber 500
+    "#10B981",  # Emerald 500
+    "#8B5CF6",  # Violet 500
+    "#EC4899",  # Pink 500
+    "#64748B",  # Slate 500
 ]
 
 # Thang màu Heatmap tỷ lệ lấp đầy
@@ -96,32 +96,168 @@ HEATMAP_COLORSCALE = [
 
 CUSTOM_CSS = """
 <style>
-/* Font chữ và căn bản */
-html, body, [class*="css"] {
-    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
-    color: #1E293B;
+@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap');
+
+/* Font chữ và nền tổng thể (Figma Make Light Analytics) */
+html, body, .stApp {
+    font-family: 'Inter', -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    color: #334155;
+    -webkit-font-smoothing: antialiased;
+}
+.stApp {
+    background-color: #F7F9FC;
+}
+
+/* Sidebar */
+[data-testid="stSidebar"] {
+    background-color: #FFFFFF;
+    border-right: 1px solid #E2E8F0;
+}
+[data-testid="stSidebar"] [data-testid="stPageLink-NavLink"] {
+    border-radius: 8px;
+    padding: 0.45rem 0.75rem;
+    margin-bottom: 2px;
+    transition: background-color 0.15s ease, color 0.15s ease;
+}
+[data-testid="stSidebar"] [data-testid="stPageLink-NavLink"]:hover {
+    background-color: #F8FAFC;
+}
+[data-testid="stSidebar"] [data-testid="stPageLink-NavLink"][aria-current="page"] {
+    background-color: #EFF6FF;
+    color: #1D4ED8;
+    font-weight: 600;
+}
+
+/* Container có viền (st.container(border=True)) theo kiểu Card Figma */
+[data-testid="stVerticalBlockBorderWrapper"] {
+    background-color: #FFFFFF;
+    border: 1px solid #E2E8F0 !important;
+    border-radius: 12px !important;
+}
+
+/* Tabs thanh ngang Figma */
+[data-baseweb="tab-list"] {
+    gap: 20px;
+    border-bottom: 1px solid #E2E8F0;
+}
+[data-baseweb="tab"] {
+    font-weight: 500;
+    color: #64748B;
+    padding-bottom: 10px;
+}
+[data-baseweb="tab"][aria-selected="true"] {
+    color: #2563EB;
+    font-weight: 600;
+}
+
+/* Page Breadcrumb & Hero Header */
+.page-breadcrumb {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 10px 16px;
+    background: #FFFFFF;
+    border: 1px solid #E2E8F0;
+    border-radius: 10px;
+    margin-bottom: 18px;
+    font-size: 13px;
+    color: #475569;
+}
+.page-breadcrumb-path {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+.page-breadcrumb-current {
+    font-weight: 600;
+    color: #0F172A;
+}
+.page-eyebrow {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 12px;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: #2563EB;
+    margin-bottom: 6px;
+}
+.page-eyebrow-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 9999px;
+    background-color: #2563EB;
+    display: inline-block;
+}
+.page-hero-title {
+    font-size: 28px;
+    font-weight: 700;
+    color: #0F172A;
+    letter-spacing: -0.02em;
+    line-height: 1.2;
+    margin: 0;
+}
+.page-hero-subtitle {
+    font-size: 14px;
+    color: #475569;
+    margin-top: 6px;
+    margin-bottom: 18px;
+    line-height: 1.5;
+}
+
+/* Panel Header (bên trong Card) */
+.panel-header-box {
+    margin-bottom: 12px;
+}
+.panel-header-title {
+    font-size: 16px;
+    font-weight: 600;
+    color: #0F172A;
+    margin: 0;
+}
+.panel-header-sub {
+    font-size: 13px;
+    color: #64748B;
+    margin-top: 2px;
 }
 
 /* Thẻ KPI Card */
 .kpi-card {
     background: #FFFFFF;
     border: 1px solid #E2E8F0;
-    border-radius: 10px;
-    padding: 16px 20px;
-    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.05);
-    transition: all 0.2s ease-in-out;
+    border-radius: 12px;
+    padding: 16px 18px;
+    box-shadow: 0 1px 2px rgba(15, 23, 42, 0.03);
+    transition: border-color 0.2s ease, box-shadow 0.2s ease;
     margin-bottom: 12px;
 }
 .kpi-card:hover {
     border-color: #CBD5E1;
-    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.08);
+    box-shadow: 0 4px 12px rgba(15, 23, 42, 0.06);
+}
+.kpi-card-top {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    margin-bottom: 10px;
+}
+.kpi-icon-badge {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 32px;
+    height: 32px;
+    border-radius: 8px;
+    background: #EFF6FF;
+    color: #2563EB;
+    font-size: 16px;
 }
 .kpi-title {
     font-size: 13px;
-    font-weight: 600;
-    color: #64748B;
-    text-transform: uppercase;
-    letter-spacing: 0.5px;
+    font-weight: 500;
+    color: #475569;
     display: flex;
     justify-content: space-between;
     align-items: center;
@@ -131,6 +267,8 @@ html, body, [class*="css"] {
     font-size: 26px;
     font-weight: 700;
     color: #0F172A;
+    font-variant-numeric: tabular-nums;
+    letter-spacing: -0.02em;
     line-height: 1.2;
     margin-bottom: 6px;
 }
@@ -141,15 +279,9 @@ html, body, [class*="css"] {
     align-items: center;
     gap: 4px;
 }
-.delta-up {
-    color: #10B981;
-}
-.delta-down {
-    color: #EF4444;
-}
-.delta-flat {
-    color: #64748B;
-}
+.delta-up { color: #10B981; }
+.delta-down { color: #EF4444; }
+.delta-flat { color: #64748B; }
 
 /* Badge (Huy hiệu) */
 .custom-badge {
@@ -165,43 +297,43 @@ html, body, [class*="css"] {
 /* Khung thông báo (Notice) */
 .notice-box {
     padding: 12px 16px;
-    border-radius: 8px;
+    border-radius: 12px;
     font-size: 14px;
     line-height: 1.5;
     margin: 8px 0 16px 0;
-    border-left: 4px solid;
+    border: 1px solid;
 }
 .notice-info {
     background-color: #EFF6FF;
-    border-left-color: #3B82F6;
-    color: #1E40AF;
+    border-color: #DBEAFE;
+    color: #1E3A8A;
 }
 .notice-success {
     background-color: #ECFDF5;
-    border-left-color: #10B981;
+    border-color: #A7F3D0;
     color: #065F46;
 }
 .notice-warning {
     background-color: #FFFBEB;
-    border-left-color: #F59E0B;
-    color: #92400E;
+    border-color: #FDE68A;
+    color: #78350F;
 }
 .notice-danger {
     background-color: #FEF2F2;
-    border-left-color: #EF4444;
+    border-color: #FECACA;
     color: #991B1B;
 }
 
 /* Tiêu đề phân mục */
 .section-header-box {
-    margin: 20px 0 12px 0;
+    margin: 18px 0 12px 0;
     padding-bottom: 8px;
-    border-bottom: 2px solid #F1F5F9;
+    border-bottom: 1px solid #E2E8F0;
 }
 .section-title {
     font-size: 18px;
     font-weight: 700;
-    color: #1E293B;
+    color: #0F172A;
     margin: 0;
     display: flex;
     align-items: center;
@@ -209,15 +341,15 @@ html, body, [class*="css"] {
 }
 .section-subtitle {
     font-size: 13px;
-    color: #64748B;
-    margin-top: 2px;
+    color: #475569;
+    margin-top: 3px;
 }
 
 /* Dòng tóm tắt */
 .summary-strip {
-    background: #F8FAFC;
+    background: #FFFFFF;
     border: 1px solid #E2E8F0;
-    border-radius: 8px;
+    border-radius: 10px;
     padding: 10px 16px;
     display: flex;
     flex-wrap: wrap;
@@ -239,7 +371,7 @@ html, body, [class*="css"] {
 .empty-box {
     text-align: center;
     padding: 40px 20px;
-    background: #FAFAFA;
+    background: #FFFFFF;
     border: 1px dashed #CBD5E1;
     border-radius: 12px;
     margin: 16px 0;
@@ -250,16 +382,64 @@ html, body, [class*="css"] {
 }
 .empty-box-text {
     font-size: 14px;
-    color: #64748B;
+    color: #475569;
 }
 
-/* Sidebar profile card */
+/* Sidebar brand, research & profile cards */
+.sidebar-brand-box {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding-bottom: 14px;
+    border-bottom: 1px solid #E2E8F0;
+    margin-bottom: 14px;
+}
+.sidebar-brand-icon {
+    width: 38px;
+    height: 38px;
+    border-radius: 10px;
+    background: #2563EB;
+    color: #FFFFFF;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 18px;
+    flex-shrink: 0;
+}
+.sidebar-brand-title {
+    font-size: 14px;
+    font-weight: 800;
+    letter-spacing: 0.03em;
+    color: #0F172A;
+    line-height: 1.2;
+}
+.sidebar-brand-sub {
+    font-size: 12px;
+    color: #64748B;
+    margin-top: 2px;
+}
+.sidebar-section-label {
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: #64748B;
+    margin: 10px 0 6px 0;
+}
+.sidebar-research-card {
+    background: #F8FAFC;
+    border: 1px solid #E2E8F0;
+    border-radius: 10px;
+    padding: 12px;
+    margin-top: 14px;
+    margin-bottom: 12px;
+}
 .sidebar-user-card {
     background: #FFFFFF;
     border: 1px solid #E2E8F0;
-    border-radius: 8px;
+    border-radius: 10px;
     padding: 12px;
-    margin-bottom: 16px;
+    margin-bottom: 10px;
 }
 .sidebar-user-name {
     font-weight: 700;

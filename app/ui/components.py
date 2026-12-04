@@ -140,6 +140,7 @@ def kpi_card(
     compact_currency: bool = False,
     unit: str = "",
     reverse_delta_color: bool = False,
+    icon: str | None = None,
 ) -> None:
     """
     Hiển thị thẻ KPI Card chuẩn nghiệp vụ:
@@ -199,12 +200,26 @@ def kpi_card(
     safe_help = _html.escape(str(card_help), quote=True) if card_help else ""
     help_attr = f'title="{safe_help}"' if safe_help else ""
 
-    html = f"""
-    <div class="kpi-card" {help_attr}>
+    if icon:
+        safe_icon = _html.escape(str(icon))
+        top_html = f"""
+        <div class="kpi-card-top">
+            <span class="kpi-icon-badge">{safe_icon}</span>
+            {"<span style='cursor:help; font-size:13px; color:#94A3B8;'>ⓘ</span>" if safe_help else ""}
+        </div>
+        <div class="kpi-title"><span>{safe_title}</span></div>
+        """
+    else:
+        top_html = f"""
         <div class="kpi-title">
             <span>{safe_title}</span>
             {"<span style='cursor:help; font-size:12px;'>ⓘ</span>" if safe_help else ""}
         </div>
+        """
+
+    html = f"""
+    <div class="kpi-card" {help_attr}>
+        {top_html}
         <div class="kpi-value">{safe_val}</div>
         {delta_html}
     </div>
@@ -291,6 +306,76 @@ def section_header(title: str, subtitle: str | None = None, icon: str | None = N
     </div>
     """
     st.markdown(html, unsafe_allow_html=True)
+
+
+def page_header(
+    module_name: str,
+    title: str,
+    subtitle: str | None = None,
+    eyebrow: str = "CINEMA ANALYTICS / KHÔNG GIAN VẬN HÀNH",
+    user: dict[str, Any] | None = None,
+    breadcrumb_root: str = "Phân tích",
+) -> None:
+    """Hiển thị thanh breadcrumb trên cùng + tiêu đề hero theo thiết kế Figma Make."""
+    safe_root = _html.escape(str(breadcrumb_root))
+    safe_mod = _html.escape(str(module_name))
+    safe_eyebrow = _html.escape(str(eyebrow))
+    safe_title = _html.escape(str(title))
+    sub_html = f'<p class="page-hero-subtitle">{_html.escape(str(subtitle))}</p>' if subtitle else ""
+
+    role_html = ""
+    if user:
+        role = str(user.get("role", "STAFF")).upper()
+        cinema_key = user.get("cinema_key")
+        role_label = f"STAFF · CN0{cinema_key}" if role == "STAFF" and cinema_key else role
+        role_html = badge(role_label, level="info")
+
+    html = f"""
+    <div class="page-breadcrumb">
+        <div class="page-breadcrumb-path">
+            <span>{safe_root}</span>
+            <span style="color:#94A3B8;">/</span>
+            <span class="page-breadcrumb-current">{safe_mod}</span>
+        </div>
+        <div>{role_html}</div>
+    </div>
+    <div style="margin-bottom: 16px;">
+        <div class="page-eyebrow"><span class="page-eyebrow-dot"></span><span>{safe_eyebrow}</span></div>
+        <h1 class="page-hero-title">{safe_title}</h1>
+        {sub_html}
+    </div>
+    """
+    st.markdown(html, unsafe_allow_html=True)
+
+
+def panel_header(title: str, subtitle: str | None = None) -> None:
+    """Hiển thị tiêu đề + mô tả phụ gọn gàng bên trong thẻ st.container(border=True)."""
+    safe_title = _html.escape(str(title))
+    sub_html = f'<div class="panel-header-sub">{_html.escape(str(subtitle))}</div>' if subtitle else ""
+    st.markdown(
+        f'<div class="panel-header-box"><div class="panel-header-title">{safe_title}</div>{sub_html}</div>',
+        unsafe_allow_html=True,
+    )
+
+
+def sanitize_csv_cell(value: Any) -> Any:
+    """Chống CSV formula injection bằng cách prefix dấu nháy đơn cho giá trị bắt đầu bởi =,+,-, @, tab, CR."""
+    if value is None:
+        return ""
+    if isinstance(value, str):
+        stripped = value.lstrip()
+        if stripped and stripped[0] in ("=", "+", "-", "@", "\t", "\r"):
+            return "'" + value
+    return value
+
+
+def dataframe_to_safe_csv(df: pd.DataFrame) -> bytes:
+    """Xuất DataFrame ra bytes UTF-8-SIG đã chống CSV formula injection."""
+    safe_df = df.copy()
+    for col in safe_df.columns:
+        if safe_df[col].dtype == object:
+            safe_df[col] = safe_df[col].apply(sanitize_csv_cell)
+    return safe_df.to_csv(index=False, encoding="utf-8-sig").encode("utf-8-sig")
 
 
 def summary_line(items: Sequence[tuple[str, Any]]) -> None:

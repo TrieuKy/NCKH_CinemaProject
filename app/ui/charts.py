@@ -49,7 +49,7 @@ def apply_chart_theme(
         plot_bgcolor="rgba(0,0,0,0)",
         height=height,
         font=dict(
-            family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif",
+            family="'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif",
             color=COLOR_TEXT_MAIN,
             size=12,
         ),
@@ -70,10 +70,10 @@ def apply_chart_theme(
             font=dict(size=11),
         ),
         hoverlabel=dict(
-            bgcolor="#1E293B",
+            bgcolor="#0F172A",
             font_size=12,
             font_color="#FFFFFF",
-            font_family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif",
+            font_family="'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif",
         ),
         colorway=CHART_PALETTE,
     )
@@ -208,5 +208,106 @@ def plot_sentiment_donut(
 
     fig = apply_chart_theme(fig, title=title, height=height, show_legend=True)
     fig.update_layout(showlegend=True)
+    return fig
+
+
+# =============================================================================
+# 4. BIỂU ĐỒ ĐÁNH GIÁ MÔ HÌNH NLP & SO SÁNH NGANG (FIGMA MAKE)
+# =============================================================================
+
+def plot_confusion_matrix(
+    cm: Sequence[Sequence[int | float]],
+    labels: Sequence[str],
+    normalize_rows: bool = False,
+    title: str | None = None,
+    height: int = 360,
+) -> go.Figure:
+    """Vẽ ma trận nhầm lẫn tương tác (số lượng hoặc tỷ lệ % theo hàng thực tế)."""
+    z_raw = np.array(cm, dtype=float)
+    row_sums = z_raw.sum(axis=1, keepdims=True)
+    if normalize_rows:
+        z_display = np.where(row_sums > 0, (z_raw / row_sums) * 100.0, 0.0)
+        text_mat = [[f"{val:.1f}%" for val in row] for row in z_display]
+        zmin, zmax = 0.0, 100.0
+    else:
+        z_display = z_raw
+        text_mat = [[f"{int(val)}" for val in row] for row in z_display]
+        zmin, zmax = 0.0, max(float(np.nanmax(z_display)), 1.0)
+
+    heatmap = go.Heatmap(
+        z=z_display,
+        x=list(labels),
+        y=list(labels),
+        text=text_mat,
+        texttemplate="<b>%{text}</b>",
+        textfont=dict(size=14),
+        colorscale=[[0.0, "#EFF6FF"], [0.5, "#60A5FA"], [1.0, "#2563EB"]],
+        zmin=zmin,
+        zmax=zmax,
+        showscale=False,
+        hovertemplate="Thực tế: <b>%{y}</b><br>Dự đoán: <b>%{x}</b><br>Giá trị: <b>%{text}</b><extra></extra>",
+    )
+    fig = go.Figure(data=[heatmap])
+    fig = apply_chart_theme(
+        fig,
+        title=title,
+        height=height,
+        show_legend=False,
+        x_title="Nhãn dự đoán",
+        y_title="Nhãn thực tế",
+    )
+    fig.update_xaxes(showgrid=False)
+    fig.update_yaxes(showgrid=False, autorange="reversed")
+    return fig
+
+
+def plot_per_class_metrics(
+    labels: Sequence[str],
+    precision: Sequence[float],
+    recall: Sequence[float],
+    f1: Sequence[float],
+    title: str | None = None,
+    height: int = 320,
+) -> go.Figure:
+    """Vẽ biểu đồ cột nhóm Precision / Recall / F1-score theo từng nhãn."""
+    fig = go.Figure(
+        data=[
+            go.Bar(name="Precision", x=list(labels), y=list(precision), marker_color="#2563EB"),
+            go.Bar(name="Recall", x=list(labels), y=list(recall), marker_color="#60A5FA"),
+            go.Bar(name="F1-score", x=list(labels), y=list(f1), marker_color="#A5B4FC"),
+        ]
+    )
+    fig.update_layout(barmode="group")
+    fig = apply_chart_theme(fig, title=title, height=height, show_legend=True, y_title="Điểm số (0–1)")
+    fig.update_yaxes(range=[0, 1.05])
+    return fig
+
+
+def plot_horizontal_bars(
+    labels: Sequence[str],
+    values: Sequence[float],
+    title: str | None = None,
+    height: int = 320,
+    x_title: str | None = None,
+    color: str = "#2563EB",
+    value_format: str = ".4f",
+) -> go.Figure:
+    """Vẽ biểu đồ thanh ngang sạch sẽ theo phong cách Figma Make."""
+    fig = go.Figure(
+        data=[
+            go.Bar(
+                y=list(labels),
+                x=list(values),
+                orientation="h",
+                marker=dict(color=color, cornerradius=4),
+                text=[f"{v:{value_format}}" for v in values],
+                textposition="outside",
+                hovertemplate="<b>%{y}</b>: %{x:" + value_format + "}<extra></extra>",
+            )
+        ]
+    )
+    fig = apply_chart_theme(fig, title=title, height=height, show_legend=False, x_title=x_title)
+    fig.update_yaxes(autorange="reversed", showgrid=False)
+    fig.update_xaxes(range=[0, max(max(values, default=1.0) * 1.18, 0.1)])
     return fig
 

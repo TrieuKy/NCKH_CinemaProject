@@ -36,6 +36,8 @@ from app.ui.format import (
 from app.ui.components import (
     badge,
     notice,
+    page_header,
+    panel_header,
     section_header,
     summary_line,
 )
@@ -206,26 +208,26 @@ def render_standard_filters(
 # =============================================================================
 
 def render_login_screen() -> None:
-    """Hiển thị giao diện đăng nhập an toàn."""
-    col_left, col_center, col_right = st.columns([1, 1.8, 1])
+    """Hiển thị giao diện đăng nhập an toàn theo phong cách Figma Make."""
+    col_left, col_center, col_right = st.columns([1, 1.6, 1])
 
     with col_center:
         st.markdown(
             f"""
-            <div style="text-align:center; margin-top:30px; margin-bottom:24px;">
-                <div style="font-size:42px;">🎬</div>
-                <h1 style="color:{COLOR_PRIMARY}; font-size:24px; font-weight:800; margin:6px 0;">
-                    CINEMA ANALYTICS DW
+            <div style="text-align:center; margin-top:36px; margin-bottom:24px;">
+                <div style="display:inline-flex; align-items:center; justify-content:center; width:52px; height:52px; border-radius:14px; background:{COLOR_PRIMARY}; color:#FFFFFF; font-size:24px; margin-bottom:12px;">▥</div>
+                <h1 style="color:#0F172A; font-size:24px; font-weight:800; letter-spacing:0.02em; margin:4px 0;">
+                    CINEMA ANALYTICS
                 </h1>
-                <p style="color:#64748B; font-size:14px; margin:0;">
-                    Hệ thống Phân Tích Hành Vi Khách Hàng & Vận Hành Rạp Phim
+                <p style="color:#475569; font-size:14px; margin:0;">
+                    Nền tảng hỗ trợ quyết định &amp; phân tích vận hành rạp phim
                 </p>
             </div>
             """,
             unsafe_allow_html=True,
         )
 
-        with st.container():
+        with st.container(border=True):
             with st.form(key="login_form", clear_on_submit=False):
                 st.markdown("##### 🔐 Đăng nhập hệ thống")
                 username = st.text_input("Tên đăng nhập:", placeholder="Nhập tài khoản (vd: manager hoặc staff)")
@@ -282,31 +284,62 @@ def render_login_screen() -> None:
 # =============================================================================
 
 def render_sidebar_navigation(user: dict[str, Any]) -> None:
-    """Hiển thị sidebar thông tin user và cây menu điều hướng theo vai trò."""
+    """Hiển thị sidebar thông tin user và cây menu điều hướng theo vai trò (Figma Make shell)."""
     role = user.get("role", "STAFF")
     username = user.get("username", "Người dùng")
     cinema_key = user.get("cinema_key")
 
     with st.sidebar:
-        # Tiêu đề hệ thống
+        # Brand header theo Figma Make
         st.markdown(
-            f"""
-            <div style="padding-bottom:12px; border-bottom:1px solid #E2E8F0; margin-bottom:14px;">
-                <div style="font-size:22px; font-weight:800; color:{COLOR_PRIMARY};">🎬 CINEMA DW</div>
-                <div style="font-size:12px; color:#64748B;">Hệ thống Vận hành & Phân tích</div>
+            """
+            <div class="sidebar-brand-box">
+                <div class="sidebar-brand-icon">▥</div>
+                <div>
+                    <div class="sidebar-brand-title">CINEMA ANALYTICS</div>
+                    <div class="sidebar-brand-sub">Nền tảng hỗ trợ quyết định</div>
+                </div>
             </div>
             """,
             unsafe_allow_html=True,
         )
 
-        # Thẻ thông tin người dùng
+        st.markdown('<div class="sidebar-section-label">KHÔNG GIAN PHÂN TÍCH</div>', unsafe_allow_html=True)
+
+        # Điều hướng danh mục theo vai trò (Server-side RBAC)
+        if role == "STAFF":
+            st.page_link("pages/4_Review_Analytics.py", label="Phân tích đánh giá", icon=":material/reviews:")
+            st.page_link("pages/0_Thu_vien_thanh_phan.py", label="Thư viện thành phần", icon=":material/widgets:")
+        else:
+            st.page_link("pages/1_KPI_Dashboard.py",    label="Tổng quan KPI",             icon=":material/dashboard:")
+            st.page_link("pages/2_RFM_Segmentation.py", label="Phân khúc khách hàng RFM",  icon=":material/group:")
+            st.page_link("pages/3_Forecasting.py",      label="Dự báo nhu cầu vé",         icon=":material/trending_up:")
+            st.page_link("pages/4_Review_Analytics.py", label="Phân tích đánh giá",        icon=":material/reviews:")
+            st.page_link("pages/5_DSS_Dashboard.py",    label="Đề xuất vận hành DSS",      icon=":material/lightbulb:")
+            st.page_link("pages/6_What_If_Analysis.py", label="Mô phỏng What-If",          icon=":material/tune:")
+            st.page_link("pages/0_Thu_vien_thanh_phan.py", label="Thư viện thành phần",    icon=":material/widgets:")
+
+        # Khối thông tin không gian nghiên cứu
+        st.markdown(
+            """
+            <div class="sidebar-research-card">
+                <div style="font-weight:600; font-size:13px; color:#334155;">♧ Không gian nghiên cứu</div>
+                <div style="font-size:12px; color:#475569; margin-top:4px; line-height:1.45;">
+                    Dữ liệu nội bộ · Chỉ dành cho người dùng được phân quyền.
+                </div>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
+
+        # Thẻ thông tin người dùng & đăng xuất
         cinema_info = (
             f"📍 {CINEMA_MAP.get(cinema_key, f'Rạp ID {cinema_key}')}"
             if role == "STAFF" and cinema_key
             else "🌐 Toàn hệ thống (3 cụm rạp)"
         )
         role_badge = (
-            badge("QUẢN LÝ", level="warning") if role == "MANAGER" else badge("NHÂN VIÊN", level="info")
+            badge("MANAGER", level="info") if role == "MANAGER" else badge(f"STAFF · CN0{cinema_key or '?'}", level="info")
         )
 
         safe_username = _html.escape(str(username))
@@ -316,9 +349,9 @@ def render_sidebar_navigation(user: dict[str, Any]) -> None:
             f"""
             <div class="sidebar-user-card">
                 <div class="sidebar-user-name">👤 {safe_username}</div>
-                <div style="margin: 4px 0;">{role_badge}</div>
-                <div style="font-size:11px; color:#64748B; margin-top:4px;">{safe_cinema_info}</div>
-                <div style="font-size:10px; color:#94A3B8; margin-top:2px;">Phiên làm việc: 8 giờ</div>
+                <div style="margin: 6px 0 4px 0;">{role_badge}</div>
+                <div style="font-size:12px; color:#475569; margin-top:4px;">{safe_cinema_info}</div>
+                <div style="font-size:11px; color:#94A3B8; margin-top:2px;">Phiên làm việc: 8 giờ</div>
             </div>
             """,
             unsafe_allow_html=True,
@@ -327,27 +360,6 @@ def render_sidebar_navigation(user: dict[str, Any]) -> None:
         if st.button("🚪 Đăng xuất", type="secondary", use_container_width=True):
             logout_user()
             st.rerun()
-
-        st.markdown("---")
-        st.markdown("### 📌 Menu nghiệp vụ")
-
-        # Điều hướng danh mục theo vai trò (Task 10)
-        if role == "STAFF":
-            st.caption("CHỨC NĂNG NHÂN VIÊN RẠP (STAFF)")
-            st.page_link("pages/4_Review_Analytics.py", label="📝 Review Analytics", icon="⭐")
-            st.page_link("pages/0_Thu_vien_thanh_phan.py", label="🧩 Thư viện thành phần", icon="🎨")
-        else:
-            st.caption("CHỨC NĂNG BAN QUẢN LÝ (MANAGER)")
-            st.page_link("pages/1_KPI_Dashboard.py",    label="📊 Tổng quan KPI vận hành",   icon="📊")
-            st.page_link("pages/2_RFM_Segmentation.py", label="👥 Phân khúc khách hàng RFM", icon="👥")
-            st.page_link("pages/3_Forecasting.py",      label="📈 Dự báo nhu cầu vé",        icon="📈")
-            st.page_link("pages/4_Review_Analytics.py", label="⭐ Review Analytics",          icon="⭐")
-            st.page_link("pages/5_DSS_Dashboard.py",    label="💡 DSS Recommendations",       icon="💡")
-            st.page_link("pages/6_What_If_Analysis.py", label="🎛️ Mô phỏng What-If",         icon="🎛️")
-            st.page_link("pages/0_Thu_vien_thanh_phan.py", label="🧩 Thư viện thành phần",   icon="🎨")
-
-        st.markdown("---")
-        st.caption("🎬 Đề tài NCKH Sinh viên HUTECH")
 
 
 # =============================================================================
@@ -362,10 +374,12 @@ def render_home_page(user: dict[str, Any]) -> None:
 
     render_sidebar_navigation(user)
 
-    section_header(
-        f"Xin chào, {username}!",
+    page_header(
+        module_name="Trang chủ",
+        title=f"Xin chào, {username}!",
         subtitle=f"Vai trò: {role} | Phiên làm việc hợp lệ trong 8 giờ.",
-        icon="👋",
+        eyebrow="CINEMA ANALYTICS / KHÔNG GIAN VẬN HÀNH",
+        user=user,
     )
 
     # Trạng thái kết nối DB
