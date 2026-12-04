@@ -34,7 +34,7 @@ from app.ui.theme import setup_page, COLOR_PRIMARY, CHART_PALETTE, PRIORITY_COLO
 from app.ui.auth import check_permission, get_current_user
 from app.ui.components import (
     section_header, notice, empty_state, summary_line, kpi_card,
-    badge, data_table
+    badge, data_table, page_header, panel_header,
 )
 from app.ui.charts import apply_chart_theme
 from app.ui.format import format_date, format_decimal
@@ -51,10 +51,12 @@ from app.main import render_sidebar_navigation  # type: ignore
 render_sidebar_navigation(user)
 
 # ---------------------------------------------------------------------------
-section_header(
-    "DSS Recommendations — Hỗ Trợ Quyết Định Vận Hành",
-    subtitle="Tích hợp trực tiếp core/dss.py — tất cả Decision có status=PROPOSED",
-    icon="💡",
+page_header(
+    module_name="Đề xuất vận hành DSS",
+    title="Hệ thống hỗ trợ ra quyết định",
+    subtitle="Kết nối bằng chứng phân tích với những đề xuất vận hành cần xem xét — mọi Decision có status=PROPOSED (chỉ đọc).",
+    eyebrow="CINEMA ANALYTICS / KHÔNG GIAN VẬN HÀNH",
+    user=user,
 )
 
 # ---------------------------------------------------------------------------
@@ -71,43 +73,48 @@ notice(
 # ---------------------------------------------------------------------------
 # BỘ LỌC DSS
 # ---------------------------------------------------------------------------
-st.markdown("#### Cấu hình DSS")
-col_d1, col_d2, col_d3 = st.columns(3)
+with st.container(border=True):
+    panel_header("Cấu hình DSS", "Chọn phạm vi rạp, chế độ đánh giá và ngày tham chiếu DSS")
+    col_d1, col_d2, col_d3 = st.columns(3)
 
-with col_d1:
-    cinema_opts = ["Tất cả cụm rạp"] + list(CINEMA_MAP.values())
-    cinema_sel = st.selectbox("Cụm rạp:", cinema_opts, key="dss_cinema")
-    dss_cinema_key = None
-    dss_cinema_label = "Tất cả cụm rạp"
-    if cinema_sel != "Tất cả cụm rạp":
-        dss_cinema_key = next((k for k, v in CINEMA_MAP.items() if v == cinema_sel), None)
-        dss_cinema_label = cinema_sel
+    with col_d1:
+        cinema_opts = ["Tất cả cụm rạp"] + list(CINEMA_MAP.values())
+        cinema_sel = st.selectbox("Cụm rạp:", cinema_opts, key="dss_cinema")
+        dss_cinema_key = None
+        dss_cinema_label = "Tất cả cụm rạp"
+        if cinema_sel != "Tất cả cụm rạp":
+            dss_cinema_key = next((k for k, v in CINEMA_MAP.items() if v == cinema_sel), None)
+            dss_cinema_label = cinema_sel
 
-with col_d2:
-    dss_mode = st.selectbox(
-        "Chế độ đánh giá:",
-        ["operational", "historical_audit"],
-        format_func=lambda x: "Vận hành (Operational)" if x == "operational" else "Hậu kiểm lịch sử (Historical Audit)",
-        key="dss_mode",
-        help=(
-            "Operational: đánh giá tại ngày tham chiếu hiện tại.\n"
-            "Historical Audit: đánh giá lại tại ngày cụ thể trong quá khứ."
-        ),
-    )
+    with col_d2:
+        dss_mode = st.selectbox(
+            "Chế độ đánh giá:",
+            ["operational", "historical_audit"],
+            format_func=lambda x: "Vận hành (Operational)" if x == "operational" else "Hậu kiểm lịch sử (Historical Audit)",
+            key="dss_mode",
+            help=(
+                "Operational: đánh giá tại ngày tham chiếu hiện tại.\n"
+                "Historical Audit: đánh giá lại tại ngày cụ thể trong quá khứ."
+            ),
+        )
 
-with col_d3:
-    # Reference date — phân biệt rõ với bộ lọc KPI
-    today = date.today()
-    dss_ref_date = st.date_input(
-        "Ngày tham chiếu DSS:",
-        value=today,
-        key="dss_ref_date",
-        help=(
-            "reference_date dùng để đánh giá hiệu lực DSS — "
-            "KHÁC với khoảng ngày lọc KPI/biểu đồ. "
-            "Mặc định: hôm nay."
-        ),
-    )
+    with col_d3:
+        # Reference date — phân biệt rõ với bộ lọc KPI
+        today = date.today()
+        dss_ref_date = st.date_input(
+            "Ngày tham chiếu DSS:",
+            value=today,
+            key="dss_ref_date",
+            help=(
+                "reference_date dùng để đánh giá hiệu lực DSS — "
+                "KHÁC với khoảng ngày lọc KPI/biểu đồ. "
+                "Mặc định: hôm nay."
+            ),
+        )
+
+    run_col, _ = st.columns([1, 3])
+    with run_col:
+        run_dss_btn = st.button("🚀 Chạy DSS Engine", type="primary", key="run_dss", use_container_width=True)
 
 notice(
     f"**Ngày tham chiếu DSS:** {format_date(dss_ref_date)} | **Chế độ:** {dss_mode} | **Rạp:** {dss_cinema_label}\n\n"
@@ -125,10 +132,6 @@ current_dss_config = {
     "mode": dss_mode,
     "owner": user.get("user_id") or user.get("username"),
 }
-
-run_col, _ = st.columns([1, 3])
-with run_col:
-    run_dss_btn = st.button("🚀 Chạy DSS Engine", type="primary", key="run_dss")
 
 saved_config = st.session_state.get("dss_config")
 config_changed = (saved_config is not None) and (saved_config != current_dss_config)
@@ -225,39 +228,43 @@ for d in decisions:
 
 col_s1, col_s2, col_s3, col_s4, col_s5 = st.columns(5)
 with col_s1:
-    kpi_card(title="Tổng Decision", value=total, unit="")
+    kpi_card(title="Tổng Decision", value=total, unit="", icon="☷")
 with col_s2:
-    kpi_card(title="OPERATIONAL", value=mode_operational, unit="")
+    kpi_card(title="OPERATIONAL", value=mode_operational, unit="", icon="✅")
 with col_s3:
-    kpi_card(title="HISTORICAL", value=mode_historical, unit="")
+    kpi_card(title="HISTORICAL", value=mode_historical, unit="", icon="📂")
 with col_s4:
-    kpi_card(title="AUDIT", value=mode_audit, unit="")
+    kpi_card(title="AUDIT", value=mode_audit, unit="", icon="🔍")
 with col_s5:
-    kpi_card(title="HIGH + CRITICAL", value=by_sev.get("HIGH", 0) + by_sev.get("CRITICAL", 0), unit="")
+    kpi_card(title="HIGH + CRITICAL", value=by_sev.get("HIGH", 0) + by_sev.get("CRITICAL", 0), unit="", icon="🚩")
 
 # Severity bar
 col_sev, col_cat = st.columns(2)
 with col_sev:
-    sev_data = [(s, by_sev.get(s, 0)) for s in ["CRITICAL", "HIGH", "MEDIUM", "LOW"]]
-    fig_sev = go.Figure(go.Bar(
-        y=[s[0] for s in sev_data],
-        x=[s[1] for s in sev_data],
-        orientation="h",
-        marker_color=["#DC2626", "#EA580C", "#CA8A04", "#475569"],
-        hovertemplate="%{y}: %{x} decisions<extra></extra>",
-    ))
-    apply_chart_theme(fig_sev, title="Decision theo Severity", height=250, show_legend=False)
-    st.plotly_chart(fig_sev, use_container_width=True)
+    with st.container(border=True):
+        panel_header("Decision theo Severity", "Phân bố mức độ ưu tiên")
+        sev_data = [(s, by_sev.get(s, 0)) for s in ["CRITICAL", "HIGH", "MEDIUM", "LOW"]]
+        fig_sev = go.Figure(go.Bar(
+            y=[s[0] for s in sev_data],
+            x=[s[1] for s in sev_data],
+            orientation="h",
+            marker_color=["#DC2626", "#EA580C", "#CA8A04", "#475569"],
+            hovertemplate="%{y}: %{x} decisions<extra></extra>",
+        ))
+        apply_chart_theme(fig_sev, height=250, show_legend=False)
+        st.plotly_chart(fig_sev, use_container_width=True)
 
 with col_cat:
-    fig_cat = go.Figure(go.Bar(
-        x=list(by_cat.keys()),
-        y=list(by_cat.values()),
-        marker_color=CHART_PALETTE[2],
-        hovertemplate="%{x}: %{y} decisions<extra></extra>",
-    ))
-    apply_chart_theme(fig_cat, title="Decision theo Category", height=250, show_legend=False)
-    st.plotly_chart(fig_cat, use_container_width=True)
+    with st.container(border=True):
+        panel_header("Decision theo Category", "Phân bố theo nhóm nghiệp vụ")
+        fig_cat = go.Figure(go.Bar(
+            x=list(by_cat.keys()),
+            y=list(by_cat.values()),
+            marker_color=CHART_PALETTE[0],
+            hovertemplate="%{x}: %{y} decisions<extra></extra>",
+        ))
+        apply_chart_theme(fig_cat, height=250, show_legend=False)
+        st.plotly_chart(fig_cat, use_container_width=True)
 
 # ---------------------------------------------------------------------------
 # 7.4. BỘ LỌC DECISION LIST
