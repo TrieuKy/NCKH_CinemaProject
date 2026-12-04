@@ -1,17 +1,11 @@
 """
 app/pages/4_Review_Analytics.py
 ---------------------------------
-Page D — Review Analytics & Service Quality (Task 10, Section 6).
+Phản hồi khách hàng — Google Maps Review Hub (Manager-First UX).
 
 MANAGER + STAFF truy cập.
-STAFF chỉ thấy dữ liệu rạp được phân công.
-
-Quy tắc nghiêm ngặt:
-- CN01 có review → hiển thị CN01.
-- CN02, CN03 chưa có review → hiển thị NO DATA.
-- Không dùng review CN01 làm số liệu toàn hệ thống.
-- Phân biệt sentiment dự đoán (NLP) với nhãn người gán.
-- Không công bố F1 chính thức khi chưa có Human Ground Truth.
+STAFF chỉ thấy dữ liệu rạp được phân công (fail-closed).
+MANAGER có thêm chức năng đồng bộ đánh giá từ Google Maps có kiểm soát.
 """
 
 from __future__ import annotations
@@ -28,31 +22,54 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from app.ui.theme import setup_page, SENTIMENT_COLORS, CHART_PALETTE
+from app.ui.theme import setup_page, CHART_PALETTE
 from app.ui.auth import check_permission, get_current_user
 from app.ui.components import (
-    section_header, notice, empty_state, summary_line, kpi_card, data_table,
-    page_header, panel_header, badge,
+    attention_box,
+    badge,
+    data_table,
+    empty_state,
+    info_popover,
+    kpi_card,
+    notice,
+    page_header,
+    panel_header,
+    section_header,
 )
-from app.ui.charts import apply_chart_theme, plot_sentiment_donut
-from app.ui.format import format_date, format_decimal, format_percent
+from app.ui.charts import apply_chart_theme
+from app.ui.format import format_date, format_percent
 from app.data_access import (
-    load_review_summary, load_review_nlp_detail, load_topic_distribution,
-    load_review_insights_data, enforce_cinema_scope, CINEMA_MAP,
+    enforce_cinema_scope,
+    get_db_engine,
+    load_review_insights_data,
+    load_review_nlp_detail,
+    load_review_summary,
+    load_review_sync_status,
+    load_reviews_hub_data,
+    load_topic_distribution,
+)
+from reviews.insights import analyze_topic_breakdown, generate_operational_insights
+from reviews.sync import (
+    DEFAULT_SYNC_LIMIT,
+    MAX_UI_SYNC_LIMIT,
+    check_sync_readiness,
+    filter_reviews_df,
+    sync_cinema_reviews,
 )
 
 # ---------------------------------------------------------------------------
-setup_page("Review Analytics — Phân Tích Đánh Giá", "⭐")
+setup_page("Phản hồi khách hàng — Cinema Analytics", "⭐")
 
 # ---------------------------------------------------------------------------
 check_permission(required_role=["MANAGER", "STAFF"], auto_stop=True)
 user = get_current_user()
-role = user.get("role", "STAFF")
-user_cinema_key = user.get("cinema_key")  # None for MANAGER
+role = str(user.get("role", "STAFF")).upper()
+user_cinema_key = user.get("cinema_key")
 
-# FAIL-CLOSED STAFF AUTHORIZATION: từ chối ngay trước khi tải bất kỳ dữ liệu nào
 try:
-    scoped_cinema_key = enforce_cinema_scope(role, user_cinema_key, user_cinema_key if role == "STAFF" else None)
+    scoped_cinema_key = enforce_cinema_scope(
+        role, user_cinema_key, user_cinema_key if role == "STAFF" else None
+    )
 except (PermissionError, ValueError) as auth_err:
     st.error(f"⛔ Từ chối truy cập dữ liệu: {auth_err}")
     st.stop()
@@ -62,114 +79,158 @@ render_sidebar_navigation(user)
 
 # ---------------------------------------------------------------------------
 page_header(
-    module_name="Phân tích đánh giá",
-    title="Phân tích đánh giá khách hàng",
-    subtitle="Lắng nghe phản hồi khách hàng và tìm cơ hội cải thiện trải nghiệm tại rạp — nguồn: review_raw, review_nlp.",
-    eyebrow="CINEMA ANALYTICS / KHÔNG GIAN VẬN HÀNH",
+    module_name="Phản hồi khách hàng",
+    title="Phản hồi khách hàng",
+    subtitle="Đọc đánh giá thực tế từ Google Maps, nắm bắt điều khách khen/chê và xem việc nên làm.",
+    eyebrow="QUẢN LÝ RẠP PHIM / PHẢN HỒI",
     user=user,
 )
 
 # ---------------------------------------------------------------------------
-# CẢNH BÁO KHOA HỌC (CẬP NHẬT ĐÚNG TRẠNG THÁI ANN_01 & TÁCH BIỆT NGUỒN)
+# LOAD DỮ LIỆU TỔNG HỢP & TRẠNG THÁI ĐỒNG BỘ
 # ---------------------------------------------------------------------------
-session_nlp_eval = st.session_state.get("nlp_eval_result")
-if session_nlp_eval and "sentiment" in session_nlp_eval:
-    _sess_status = str(session_nlp_eval.get("status", "PRELIMINARY_EVALUATION"))
-    _sess_official = bool(session_nlp_eval.get("is_official_result", False))
-    _sess_acc = session_nlp_eval["sentiment"].get("accuracy")
-    _sess_n = session_nlp_eval.get("n_annotated", 0)
-    session_eval_line = (
-        f"3. <b>Kết quả đánh giá tải lên trong phiên hiện tại:</b> "
-        f"{_sess_n} mẫu hợp lệ, Accuracy = {_sess_acc}, trạng thái <code>{_html.escape(_sess_status)}</code> "
-        f"(<code>is_official_result = {_sess_official}</code>)."
-    )
-else:
-    session_eval_line = (
-        "3. <b>Kết quả đánh giá trong phiên hiện tại:</b> Chưa có tệp đánh giá mới nào được chạy trong phiên làm việc này."
-    )
-
-notice(
-    "<b>Lưu ý khoa học (Tách biệt dữ liệu vận hành &amp; kiểm định):</b><br>"
-    "1. <b>Dự đoán vận hành (PostgreSQL <code>sentiment_final</code>):</b> Nhãn cảm xúc trên review vận hành là dự đoán của mô hình NLP (không phải mọi review vận hành đều có nhãn tham chiếu từ người gán nhãn).<br>"
-    "2. <b>Đánh giá sơ bộ đã ghi nhận (<code>ANN_01</code>):</b> Đã hoàn thành <b>165/165</b> đánh giá văn bản "
-    "(Sentiment Accuracy = <b>0.7091</b>, Sentiment Macro-F1 = <b>0.6239</b>, Topic Micro-F1 = <b>0.6228</b>, "
-    "trạng thái <code>PRELIMINARY_EVALUATION</code>, <code>is_official_result = False</code>). "
-    "Hiện <b>chưa có Gold Standard hai người xác nhận</b> và <b>chưa có chỉ số Cohen's Kappa</b>.<br>"
-    f"{session_eval_line}<br>"
-    "• Các trường <code>root_causes</code>, <code>quick_win</code>, <code>kpi_target</code> trong insights là template tham chiếu; dữ liệu review hiện chỉ bao phủ <b>CN01 (CGV Landmark 81)</b>.",
-    type="warning",
-)
-
-# ---------------------------------------------------------------------------
-# LOAD TỔNG HỢP REVIEW (DAL giới hạn theo scoped_cinema_key cho STAFF)
-# ---------------------------------------------------------------------------
-with st.spinner("Đang tải dữ liệu review từ PostgreSQL..."):
+with st.spinner("Đang tải dữ liệu phản hồi khách hàng..."):
     summary_df = load_review_summary(cinema_key=scoped_cinema_key)
+    sync_df = load_review_sync_status(cinema_key=scoped_cinema_key)
 
 if summary_df.attrs.get("db_error"):
-    st.error("❌ ERROR / UNAVAILABLE: Không thể tải dữ liệu review từ PostgreSQL.")
+    st.error("❌ Không thể tải dữ liệu phản hồi khách hàng từ cơ sở dữ liệu.")
     st.stop()
 
-# ---------------------------------------------------------------------------
-# HIỂN THỊ THEO RẠP — TÁCH BIỆT RÕ RÀNG
-# ---------------------------------------------------------------------------
-section_header("Tổng Quan Theo Rạp", icon="🏢")
-notice(
-    "Dữ liệu review chỉ có tại <strong>CN01 (CGV Landmark 81)</strong>. "
-    "CN02 và CN03 chưa có dữ liệu review — hiển thị NO DATA.",
-    type="info",
+all_cinemas = {
+    1: "CGV Landmark 81 (CN01)",
+    2: "CGV Vincom Đồng Khởi (CN02)",
+    3: "CGV Pearl Plaza (CN03)",
+}
+visible_cinemas = (
+    {scoped_cinema_key: all_cinemas[scoped_cinema_key]}
+    if role == "STAFF"
+    else all_cinemas
 )
 
-all_cinemas = {1: "CGV Landmark 81 (CN01)", 2: "CGV Vincom Đồng Khởi (CN02)", 3: "CGV Pearl Plaza (CN03)"}
-
-# STAFF bị giới hạn rạp (fail-closed)
 if role == "STAFF":
-    visible_cinemas = {scoped_cinema_key: all_cinemas[scoped_cinema_key]}
-    notice(f"🔒 STAFF: Chỉ xem dữ liệu rạp được phân công — {_html.escape(str(all_cinemas[scoped_cinema_key]))}", type="info")
-else:
-    visible_cinemas = all_cinemas
+    notice(
+        f"🔒 Bạn đang xem phản hồi của rạp được phân công: <strong>{_html.escape(all_cinemas[scoped_cinema_key])}</strong>.",
+        type="info",
+    )
 
+# ---------------------------------------------------------------------------
+# TỔNG QUAN THEO RẠP
+# ---------------------------------------------------------------------------
 cols_cinema = st.columns(len(visible_cinemas))
 for col, (ck, cname) in zip(cols_cinema, visible_cinemas.items()):
     with col:
         cinema_row = summary_df[summary_df["cinema_key"] == ck] if not summary_df.empty else pd.DataFrame()
-        safe_cname = _html.escape(str(cname))
         if cinema_row.empty:
             with st.container(border=True):
-                panel_header(cname, "Trạng thái nguồn dữ liệu")
+                panel_header(cname, "Trạng thái dữ liệu đánh giá")
                 st.markdown(
-                    '<div style="padding:18px;background:#F8FAFC;border:1px dashed #CBD5E1;'
+                    '<div style="padding:16px;background:#F8FAFC;border:1px dashed #CBD5E1;'
                     'border-radius:10px;text-align:center;">'
-                    '<span style="font-size:24px;">📭</span><br>'
                     '<strong style="color:#475569;">NO DATA</strong><br>'
-                    '<small style="color:#64748B;">Chưa có review tại rạp này</small>'
+                    '<small style="color:#64748B;">Chưa có đánh giá Google Maps tại rạp này</small>'
                     '</div>',
                     unsafe_allow_html=True,
                 )
         else:
             r = cinema_row.iloc[0]
             with st.container(border=True):
-                panel_header(cname, f"Cập nhật gần nhất: {format_date(r['latest_review_date']) if r.get('latest_review_date') else 'N/A'}")
-                kpi_card(
-                    title="Tổng review",
-                    value=int(r.get("total_reviews", 0)),
-                    unit="đánh giá",
-                    icon="💬",
-                    help_text="Nguồn: review_raw",
-                )
+                latest_dt = format_date(r["latest_review_date"]) if r.get("latest_review_date") else "N/A"
+                panel_header(cname, f"Đánh giá mới nhất: {latest_dt}")
+                kpi_card(title="Tổng đánh giá", value=int(r.get("total_reviews", 0)), unit="đánh giá", icon="💬")
                 avg_rating = r.get("avg_rating")
-                if avg_rating:
-                    kpi_card(
-                        title="Điểm đánh giá TB",
-                        value=f"{float(avg_rating):.1f} / 5",
-                        icon="⭐",
-                        help_text="Điểm sao trung bình (không dùng làm nhãn khoa học NLP).",
+                if avg_rating is not None and pd.notna(avg_rating):
+                    kpi_card(title="Điểm sao trung bình", value=f"{float(avg_rating):.1f} / 5", icon="⭐")
+
+# ---------------------------------------------------------------------------
+# CẬP NHẬT ĐÁNH GIÁ TỪ GOOGLE MAPS (MANAGER-ONLY)
+# ---------------------------------------------------------------------------
+if role == "MANAGER":
+    with st.expander("🔄 Cập nhật đánh giá từ Google Maps (dành cho Quản lý)", expanded=False):
+        if not sync_df.empty:
+            st.markdown("**Trạng thái đồng bộ hiện tại theo từng rạp:**")
+            sync_disp = []
+            for _, sr in sync_df.iterrows():
+                sync_disp.append({
+                    "Cụm rạp": sr["cinema_name"],
+                    "Kích hoạt nguồn": "✅ Có" if sr["is_active"] else "⛔ Chưa bật",
+                    "Đã lưu": f"{int(sr['stored_reviews'] or 0):,}",
+                    "Đã phân tích": f"{int(sr['processed_reviews'] or 0):,}/{int(sr['stored_reviews'] or 0):,}",
+                    "Ngày đánh giá mới nhất": format_date(sr["latest_review_date"]) if pd.notna(sr["latest_review_date"]) else "Chưa có",
+                    "Lần đồng bộ gần nhất": sr["last_sync_at"].strftime("%d/%m/%Y %H:%M") if pd.notna(sr["last_sync_at"]) else "Chưa từng đồng bộ",
+                    "Mới / Trùng / Bỏ qua (lần cuối)": (
+                        f"{int(sr['last_rows_new'] or 0)} / {int(sr['last_rows_dup'] or 0)} / {int(sr['last_rows_skipped'] or 0)}"
+                        if pd.notna(sr["last_rows_new"]) else "—"
+                    ),
+                })
+            st.dataframe(pd.DataFrame(sync_disp), use_container_width=True, hide_index=True)
+
+        col_sy1, col_sy2 = st.columns([2, 1])
+        with col_sy1:
+            sync_cinema_name = st.selectbox(
+                "Chọn rạp cần cập nhật đánh giá:",
+                list(all_cinemas.values()),
+                key="sync_cinema_select",
+            )
+            sync_ck = next(k for k, v in all_cinemas.items() if v == sync_cinema_name)
+        with col_sy2:
+            sync_limit = st.number_input(
+                "Số đánh giá tối đa mỗi lần lấy:",
+                min_value=10,
+                max_value=MAX_UI_SYNC_LIMIT,
+                value=DEFAULT_SYNC_LIMIT,
+                step=10,
+                key="sync_limit_input",
+                help="Giới hạn số đánh giá mới nhất để kiểm soát chi phí gọi API.",
+            )
+
+        eng = get_db_engine()
+        readiness = check_sync_readiness(eng, sync_ck, limit=int(sync_limit))
+        if readiness["ready"]:
+            st.info(
+                f"Sẵn sàng đồng bộ cho **{readiness['cinema_name']}** "
+                f"(Place ID: `{readiness['google_place_id']}` · giới hạn {readiness['limit']} đánh giá mới nhất). "
+                "Tác vụ sẽ gọi Apify Actor và có thể phát sinh chi phí API theo gói của bạn."
+            )
+            confirm_sync = st.checkbox(
+                "Tôi xác nhận muốn cập nhật đánh giá từ Google Maps (đã hiểu chi phí API và thời gian xử lý).",
+                key="confirm_gmaps_sync",
+            )
+            if st.button(
+                "Cập nhật đánh giá từ Google Maps",
+                type="primary",
+                disabled=not confirm_sync,
+                key="btn_gmaps_sync",
+            ):
+                with st.spinner("Đang lấy đánh giá mới nhất, chống trùng lặp và phân tích nội dung..."):
+                    res = sync_cinema_reviews(
+                        engine=eng,
+                        cinema_key=sync_ck,
+                        limit=int(sync_limit),
+                        confirmed=confirm_sync,
+                        user_role=role,
                     )
+                if res["status"] == "OK":
+                    load_review_summary.clear()
+                    load_review_nlp_detail.clear()
+                    load_topic_distribution.clear()
+                    load_review_insights_data.clear()
+                    load_reviews_hub_data.clear()
+                    load_review_sync_status.clear()
+                    st.success(
+                        f"✅ {res['message']} | Lấy về: {res['rows_fetched']} | "
+                        f"Mới: {res['rows_new']} | Trùng: {res['rows_dup']} | "
+                        f"Bỏ qua: {res['rows_skipped']} | Đã phân tích NLP: {res['nlp_processed']}"
+                    )
+                else:
+                    st.error(f"❌ {res['message']}")
+        else:
+            st.warning(f"⚠️ Không thể đồng bộ cho rạp này: {readiness['reason']}")
 
 st.markdown("---")
 
 # ---------------------------------------------------------------------------
-# CHỌN RẠP ĐỂ PHÂN TÍCH CHI TIẾT
+# CHỌN RẠP ĐỂ XEM CHI TIẾT
 # ---------------------------------------------------------------------------
 if role == "STAFF":
     selected_cinema_key = scoped_cinema_key
@@ -180,191 +241,461 @@ else:
     selected_cinema_key = enforce_cinema_scope(role, user_cinema_key, req_ck)
     selected_cinema_name = sel_opt
 
-# Kiểm tra có dữ liệu không
-has_data = (not summary_df.empty and
-            not summary_df[summary_df["cinema_key"] == selected_cinema_key].empty)
-
+has_data = (
+    not summary_df.empty
+    and not summary_df[summary_df["cinema_key"] == selected_cinema_key].empty
+)
 if not has_data:
     empty_state(
-        f"Rạp {selected_cinema_name} chưa có dữ liệu review.\n"
-        "Chỉ có CN01 (CGV Landmark 81) có dữ liệu tại thời điểm này.",
+        f"Rạp {selected_cinema_name} hiện chưa có dữ liệu đánh giá Google Maps.",
         icon="📭",
     )
     st.stop()
 
 # ---------------------------------------------------------------------------
-# LOAD CHI TIẾT
+# TẢI DỮ LIỆU CHI TIẾT CHO RẠP ĐANG CHỌN
 # ---------------------------------------------------------------------------
-with st.spinner(f"Đang tải chi tiết review cho {selected_cinema_name}..."):
-    nlp_df    = load_review_nlp_detail(selected_cinema_key, limit=200)
-    topic_df  = load_topic_distribution(selected_cinema_key)
+with st.spinner(f"Đang tải phản hồi khách hàng của {selected_cinema_name}..."):
+    hub_df = load_reviews_hub_data(selected_cinema_key, limit=1000)
+    insights_raw_df = load_review_insights_data(selected_cinema_key)
 
-section_header(f"Phân Tích Chi Tiết — {selected_cinema_name}", icon="🔍")
+if hub_df.attrs.get("db_error"):
+    st.error("❌ Không thể tải danh sách đánh giá chi tiết từ cơ sở dữ liệu.")
+    st.stop()
+
+cinema_sum_row = summary_df[summary_df["cinema_key"] == selected_cinema_key].iloc[0]
+total_reviews_cinema = int(cinema_sum_row.get("total_reviews", 0) or 0)
+earliest_dt = format_date(cinema_sum_row.get("earliest_review_date")) if cinema_sum_row.get("earliest_review_date") else "N/A"
+latest_dt = format_date(cinema_sum_row.get("latest_review_date")) if cinema_sum_row.get("latest_review_date") else "N/A"
+
+SENT_VI = {
+    "POSITIVE": "Tích cực",
+    "NEUTRAL": "Trung tính",
+    "NEGATIVE": "Tiêu cực",
+}
+SENT_BADGE_LEVEL = {
+    "POSITIVE": "success",
+    "NEUTRAL": "warning",
+    "NEGATIVE": "danger",
+}
 
 # ---------------------------------------------------------------------------
-# SENTIMENT DISTRIBUTION (CÙNG PHẠM VI DỮ LIỆU VỚI TỔNG REVIEW TRONG summary_df)
+# 3 TABS CHÍNH CỦA GOOGLE MAPS REVIEW HUB
 # ---------------------------------------------------------------------------
-col_sent, col_tbl = st.columns([1, 1])
-cinema_summary_row = summary_df[summary_df["cinema_key"] == selected_cinema_key] if not summary_df.empty else pd.DataFrame()
-total_reviews_cinema = int(cinema_summary_row.iloc[0].get("total_reviews", 0)) if not cinema_summary_row.empty else 0
+tab_raw, tab_summary, tab_actions = st.tabs([
+    "📝 Đánh giá gốc",
+    "📊 Tổng hợp ý kiến",
+    "✅ Việc nên làm",
+])
 
-with col_sent:
+# ===========================================================================
+# TAB 1 — ĐÁNH GIÁ GỐC
+# ===========================================================================
+with tab_raw:
+    section_header(f"Đánh giá thực tế từ Google Maps — {selected_cinema_name}", icon="📝")
+    st.caption(f"Hiển thị nội dung gốc khách hàng viết trên Google Maps (khoảng thời gian: {earliest_dt} → {latest_dt}).")
+
     with st.container(border=True):
-        panel_header("Phân bố Sentiment (NLP dự đoán)", f"{total_reviews_cinema:,} reviews — {selected_cinema_name}")
-        if not cinema_summary_row.empty:
-            r_sum = cinema_summary_row.iloc[0]
-            sent_counts = {
-                "Tích cực": int(r_sum.get("positive_count", 0) or 0),
-                "Trung tính": int(r_sum.get("neutral_count", 0) or 0),
-                "Tiêu cực": int(r_sum.get("negative_count", 0) or 0),
+        c_f1, c_f2, c_f3 = st.columns([2, 1, 1])
+        with c_f1:
+            search_kw = st.text_input(
+                "Tìm trong nội dung đánh giá:",
+                placeholder="Ví dụ: bắp nước, máy lạnh, nhân viên, ghế...",
+                key="rev_search_text",
+            )
+        with c_f2:
+            sort_choice = st.selectbox(
+                "Sắp xếp:",
+                ["Mới nhất trước", "Cũ nhất trước"],
+                key="rev_sort_order",
+            )
+            sort_order = "newest" if "Mới" in sort_choice else "oldest"
+        with c_f3:
+            pub_series = pd.to_datetime(hub_df["published_date"], errors="coerce").dropna()
+            min_pub = pub_series.min().date() if not pub_series.empty else None
+            max_pub = pub_series.max().date() if not pub_series.empty else None
+            if min_pub and max_pub:
+                date_filter = st.date_input(
+                    "Khoảng ngày đăng:",
+                    value=(min_pub, max_pub),
+                    min_value=min_pub,
+                    max_value=max_pub,
+                    key="rev_date_range",
+                )
+                if isinstance(date_filter, (tuple, list)) and len(date_filter) == 2:
+                    f_start, f_end = date_filter
+                else:
+                    f_start = f_end = min_pub
+            else:
+                f_start = f_end = None
+
+        c_f4, c_f5, c_f6 = st.columns(3)
+        with c_f4:
+            sel_stars = st.multiselect(
+                "Số sao:",
+                [5, 4, 3, 2, 1],
+                default=[],
+                format_func=lambda s: f"{s} sao",
+                key="rev_star_filter",
+            )
+        with c_f5:
+            sel_sents = st.multiselect(
+                "Mức độ hài lòng (tự động):",
+                ["POSITIVE", "NEUTRAL", "NEGATIVE"],
+                default=[],
+                format_func=lambda s: SENT_VI.get(s, s),
+                key="rev_sent_filter",
+            )
+        with c_f6:
+            all_topic_opts = [
+                "Hàng chờ & Bắp nước",
+                "Giá cả & Vé",
+                "Phòng chiếu & Âm thanh",
+                "Thái độ phục vụ",
+                "Vệ sinh",
+                "Khác",
+            ]
+            sel_topics = st.multiselect(
+                "Chủ đề khách nhắc đến:",
+                all_topic_opts,
+                default=[],
+                key="rev_topic_filter",
+            )
+
+    filtered_df = filter_reviews_df(
+        hub_df,
+        search_text=search_kw,
+        cinema_key=selected_cinema_key,
+        start_date=f_start,
+        end_date=f_end,
+        star_ratings=sel_stars,
+        sentiments=sel_sents,
+        topics=sel_topics,
+        sort_order=sort_order,
+    )
+
+    st.caption(f"Tìm thấy **{len(filtered_df):,}** đánh giá phù hợp (trong {len(hub_df):,} đánh giá tải gần nhất).")
+
+    if filtered_df.empty:
+        empty_state("Không có đánh giá nào khớp với bộ lọc hiện tại.", icon="🔍")
+    else:
+        max_cards = st.selectbox("Số đánh giá hiển thị:", [20, 50, 100], index=0, key="rev_page_size")
+        for _, row in filtered_df.head(int(max_cards)).iterrows():
+            rating_val = row.get("rating")
+            star_txt = f"{int(round(float(rating_val)))} ★" if pd.notna(rating_val) else "Chưa chấm sao"
+            pub_txt = format_date(row["published_date"]) if pd.notna(row.get("published_date")) else "N/A"
+            sent_raw = str(row.get("sentiment_final") or "").upper()
+            sent_vi = SENT_VI.get(sent_raw, "Chưa phân tích")
+            sent_lvl = SENT_BADGE_LEVEL.get(sent_raw, "secondary")
+            proc_txt = "Đã phân tích" if bool(row.get("is_processed")) else "Chờ xử lý"
+            topics_txt = str(row.get("topics_str") or "Khác")
+            raw_text = str(row.get("review_text") or "").strip()
+            display_text = _html.escape(raw_text) if raw_text else "<em>(Khách hàng chỉ chấm sao, không viết nhận xét)</em>"
+            maps_url = row.get("maps_url")
+
+            with st.container(border=True):
+                top_l, top_r = st.columns([3, 1])
+                with top_l:
+                    st.markdown(
+                        f"**{_html.escape(str(row.get('cinema_name', selected_cinema_name)))}** · "
+                        f"📅 {pub_txt} · ⭐ **{star_txt}** &nbsp; "
+                        f"{badge(sent_vi, level=sent_lvl, size='small')}",
+                        unsafe_allow_html=True,
+                    )
+                with top_r:
+                    if maps_url and str(maps_url).startswith("http"):
+                        st.markdown(f"[Mở trên Google Maps ↗]({maps_url})")
+
+                st.markdown(
+                    f'<div style="margin:6px 0 8px 0; color:#1E293B; line-height:1.55;">{display_text}</div>',
+                    unsafe_allow_html=True,
+                )
+                st.caption(f"Chủ đề: {topics_txt} · Trạng thái: {proc_txt}")
+
+        with st.expander("📥 Xuất danh sách đánh giá đã lọc (CSV / Excel)", expanded=False):
+            export_cols = [c for c in [
+                "cinema_name", "published_date", "rating", "review_text",
+                "sentiment_final", "topics_str", "is_processed",
+            ] if c in filtered_df.columns]
+            data_table(filtered_df[export_cols], download_name="danh_gia_google_maps.csv", key="rev_raw_export", max_rows=200)
+
+# ===========================================================================
+# TAB 2 — TỔNG HỢP Ý KIẾN
+# ===========================================================================
+with tab_summary:
+    col_sh, col_st = st.columns([4, 1])
+    with col_sh:
+        section_header(f"Tổng hợp ý kiến khách hàng — {selected_cinema_name}", icon="📊")
+    with col_st:
+        info_popover(
+            label="Cách tổng hợp",
+            meaning="Hệ thống đọc nội dung đánh giá để ước tính mức độ hài lòng và phân loại chủ đề khách nhắc đến.",
+            source=f"Dữ liệu Google Maps từ {earliest_dt} đến {latest_dt}.",
+            limitation="Mức độ hài lòng do hệ thống tự ước tính để hỗ trợ đọc nhanh, không thay thế việc kiểm định thủ công của con người.",
+        )
+
+    st.caption(f"Phạm vi dữ liệu thực tế: **{earliest_dt} → {latest_dt}** · Tổng cộng **{total_reviews_cinema:,}** đánh giá.")
+
+    pos = int(cinema_sum_row.get("positive_count", 0) or 0)
+    neu = int(cinema_sum_row.get("neutral_count", 0) or 0)
+    neg = int(cinema_sum_row.get("negative_count", 0) or 0)
+    tot_sent = max(pos + neu + neg, 1)
+    avg_star = cinema_sum_row.get("avg_rating")
+
+    k1, k2, k3 = st.columns(3)
+    with k1:
+        kpi_card(title="Tổng đánh giá", value=total_reviews_cinema, unit="đánh giá", icon="💬")
+    with k2:
+        kpi_card(
+            title="Điểm sao trung bình",
+            value=f"{float(avg_star):.1f} / 5" if pd.notna(avg_star) else "N/A",
+            icon="⭐",
+        )
+    with k3:
+        kpi_card(title="Tỷ lệ hài lòng (ước tính)", value=pos / tot_sent, unit="%", icon="😊")
+
+    # Biểu đồ 1: Mức độ hài lòng (thanh ngang dễ đọc thay cho biểu đồ tròn)
+    # Biểu đồ 2: Chủ đề khách nhắc nhiều nhất (Tích cực vs Tiêu cực)
+    col_c1, col_c2 = st.columns(2)
+    with col_c1:
+        with st.container(border=True):
+            panel_header("Phân bố mức độ hài lòng", "Ước tính tự động trên toàn bộ đánh giá của rạp")
+            sent_df = pd.DataFrame([
+                {"Nhãn": "Tích cực", "Số lượng": pos, "Màu": "#10B981"},
+                {"Nhãn": "Trung tính", "Số lượng": neu, "Màu": "#F59E0B"},
+                {"Nhãn": "Tiêu cực", "Số lượng": neg, "Màu": "#EF4444"},
+            ])
+            fig_sent = go.Figure(go.Bar(
+                y=sent_df["Nhãn"],
+                x=sent_df["Số lượng"],
+                orientation="h",
+                marker_color=sent_df["Màu"],
+                text=[f"{v:,} ({v / tot_sent:.1%})" for v in sent_df["Số lượng"]],
+                textposition="auto",
+                hovertemplate="%{y}: %{x:,} đánh giá<extra></extra>",
+            ))
+            fig_sent.update_yaxes(autorange="reversed")
+            apply_chart_theme(fig_sent, height=300, show_legend=False, x_title="Số đánh giá")
+            st.plotly_chart(fig_sent, use_container_width=True)
+
+    with col_c2:
+        with st.container(border=True):
+            panel_header("Chủ đề khách nhắc đến nhiều nhất", "So sánh phản hồi tích cực và tiêu cực theo chủ đề")
+            breakdown_df = analyze_topic_breakdown(insights_raw_df) if not insights_raw_df.empty else pd.DataFrame()
+            if not breakdown_df.empty:
+                bd_sorted = breakdown_df[breakdown_df["n"] > 0].sort_values("n", ascending=True)
+                if not bd_sorted.empty:
+                    fig_top = go.Figure()
+                    fig_top.add_trace(go.Bar(
+                        y=bd_sorted["topic"],
+                        x=bd_sorted["positive_count"],
+                        name="Tích cực",
+                        orientation="h",
+                        marker_color="#10B981",
+                    ))
+                    fig_top.add_trace(go.Bar(
+                        y=bd_sorted["topic"],
+                        x=bd_sorted["neutral_count"],
+                        name="Trung tính",
+                        orientation="h",
+                        marker_color="#F59E0B",
+                    ))
+                    fig_top.add_trace(go.Bar(
+                        y=bd_sorted["topic"],
+                        x=bd_sorted["negative_count"],
+                        name="Tiêu cực",
+                        orientation="h",
+                        marker_color="#EF4444",
+                    ))
+                    fig_top.update_layout(barmode="stack")
+                    apply_chart_theme(fig_top, height=300, x_title="Số lượt nhắc")
+                    st.plotly_chart(fig_top, use_container_width=True)
+                else:
+                    empty_state("Chưa có chủ đề nổi bật.")
+            else:
+                empty_state("Chưa có dữ liệu phân loại chủ đề.")
+
+    # Xu hướng theo tháng
+    with st.container(border=True):
+        panel_header("Xu hướng đánh giá gần đây ra sao?", "Số lượng đánh giá và điểm sao trung bình theo tháng")
+        if not hub_df.empty and "published_date" in hub_df.columns:
+            tr_df = hub_df.copy()
+            tr_df["month"] = pd.to_datetime(tr_df["published_date"], errors="coerce").dt.to_period("M").astype(str)
+            tr_df = tr_df[tr_df["month"] != "NaT"]
+            if not tr_df.empty:
+                monthly = tr_df.groupby("month", as_index=False).agg(
+                    count=("review_id", "count"),
+                    avg_star=("rating", "mean"),
+                ).sort_values("month").tail(12)
+                fig_trend = go.Figure()
+                fig_trend.add_trace(go.Bar(
+                    x=monthly["month"],
+                    y=monthly["count"],
+                    name="Số đánh giá",
+                    marker_color=CHART_PALETTE[0],
+                ))
+                apply_chart_theme(fig_trend, height=280, x_title="Tháng", y_title="Số đánh giá")
+                st.plotly_chart(fig_trend, use_container_width=True)
+            else:
+                empty_state("Không đủ dữ liệu ngày để vẽ xu hướng.")
+
+    # Trả lời nhanh 3 câu hỏi cho quản lý kèm trích dẫn thật
+    col_q1, col_q2 = st.columns(2)
+    with col_q1:
+        with st.container(border=True):
+            panel_header("Khách đang hài lòng điều gì?", "Các chủ đề có nhiều phản hồi tích cực")
+            if not breakdown_df.empty and not breakdown_df[breakdown_df["positive_count"] > 0].empty:
+                top_pos = breakdown_df.sort_values("positive_count", ascending=False).head(3)
+                for _, pr in top_pos.iterrows():
+                    if int(pr["positive_count"]) > 0:
+                        st.markdown(f"• **{pr['topic']}**: {int(pr['positive_count'])} lượt khen (trên {int(pr['n'])} lượt nhắc).")
+                pos_samples = hub_df[
+                    (hub_df["sentiment_final"].astype(str).str.upper() == "POSITIVE")
+                    & (hub_df["review_text"].fillna("").str.len() > 15)
+                ].head(2)
+                for _, sr in pos_samples.iterrows():
+                    st.caption(f"💬 \"{str(sr['review_text'])[:160]}...\" ({format_date(sr['published_date'])})")
+            else:
+                st.caption("Chưa có đủ phản hồi tích cực có nội dung chữ.")
+
+    with col_q2:
+        with st.container(border=True):
+            panel_header("Khách đang phàn nàn điều gì?", "Các vấn đề xuất hiện nhiều phản hồi tiêu cực")
+            if not breakdown_df.empty and not breakdown_df[breakdown_df["negative_count"] > 0].empty:
+                top_neg = breakdown_df.sort_values("negative_count", ascending=False).head(3)
+                for _, nr in top_neg.iterrows():
+                    if int(nr["negative_count"]) > 0:
+                        st.markdown(
+                            f"• **{nr['topic']}**: {int(nr['negative_count'])} lượt phàn nàn "
+                            f"({nr['pct_negative']:.1f}% trong chủ đề này)."
+                        )
+                neg_samples = hub_df[
+                    (hub_df["sentiment_final"].astype(str).str.upper() == "NEGATIVE")
+                    & (hub_df["review_text"].fillna("").str.len() > 15)
+                ].head(2)
+                for _, sr in neg_samples.iterrows():
+                    st.caption(f"💬 \"{str(sr['review_text'])[:160]}...\" ({format_date(sr['published_date'])})")
+            else:
+                st.caption("Chưa ghi nhận phàn nàn nổi bật.")
+
+# ===========================================================================
+# TAB 3 — VIỆC NÊN LÀM
+# ===========================================================================
+with tab_actions:
+    section_header(f"Việc nên làm dựa trên phản hồi — {selected_cinema_name}", icon="✅")
+    notice(
+        "Mọi gợi ý bên dưới được tổng hợp từ số lượng đánh giá thực tế tại rạp (trạng thái <code>PROPOSED</code> — chỉ gợi ý, "
+        "không tự động thay đổi quy trình vận hành).",
+        type="info",
+    )
+
+    if insights_raw_df.attrs.get("db_error"):
+        st.error("❌ Không thể tải dữ liệu phân tích hành động.")
+    elif insights_raw_df.empty:
+        empty_state("Chưa có dữ liệu đánh giá để gợi ý hành động.")
+    else:
+        insights = generate_operational_insights(insights_raw_df)
+        if not insights:
+            empty_state("Cần tối thiểu 10 đánh giá để tổng hợp gợi ý hành động.")
+        else:
+            improve_list = [i for i in insights if i["priority"] in ("KHẨN CẤP", "ƯU TIÊN CAO", "TRUNG BÌNH")]
+            keep_list = [i for i in insights if i["priority"] == "DUY TRÌ"]
+
+            PRIORITY_VI = {
+                "KHẨN CẤP": "Rất cao",
+                "ƯU TIÊN CAO": "Cao",
+                "TRUNG BÌNH": "Trung bình",
+                "DUY TRÌ": "Thấp",
             }
-            sent_counts = {k: v for k, v in sent_counts.items() if v > 0}
-            if sent_counts:
-                fig_sent = plot_sentiment_donut(
-                    sent_counts,
-                    title="",
-                    height=330,
-                )
-                st.plotly_chart(fig_sent, use_container_width=True)
-                notice(
-                    "Nhãn sentiment trên biểu đồ là dự đoán vận hành từ PostgreSQL (<code>sentiment_final</code>). "
-                    "Đánh giá sơ bộ trên <code>ANN_01</code> (165/165 mẫu, <code>PRELIMINARY_EVALUATION</code>, "
-                    "<code>is_official_result = False</code>) chưa có Gold Standard hai người xác nhận.",
-                    type="warning",
-                )
+
+            st.markdown("### 🔧 CẦN CẢI THIỆN")
+            if not improve_list:
+                st.success("Hiện chưa có chủ đề nào vượt ngưỡng cảnh báo cần cải thiện gấp.")
             else:
-                empty_state("Không có dữ liệu sentiment NLP.")
-        else:
-            empty_state("Không có dữ liệu sentiment NLP.")
+                for ins in improve_list:
+                    topic = ins["topic"]
+                    p_vi = PRIORITY_VI.get(ins["priority"], "Trung bình")
+                    with st.container(border=True):
+                        st.markdown(
+                            f"**{ins['icon']} Cải thiện: {_html.escape(topic)}** &nbsp; "
+                            f"{badge(p_vi, level=p_vi)}",
+                            unsafe_allow_html=True,
+                        )
+                        st.markdown(
+                            f"**Lý do:** Ghi nhận **{ins['negative_count']}** đánh giá tiêu cực "
+                            f"trên tổng số **{ins['n']}** lượt nhắc về chủ đề này ({ins['pct_negative']:.1f}%)."
+                        )
+                        st.markdown(f"**Bước tiếp theo gợi ý:** {ins['quick_win']}")
 
-with col_tbl:
-    with st.container(border=True):
-        panel_header("Thống kê Sentiment & Chất lượng NLP", "Tách biệt dữ liệu vận hành với đánh giá khoa học")
-        if not summary_df.empty:
-            s = summary_df[summary_df["cinema_key"] == selected_cinema_key]
-            if not s.empty:
-                row = s.iloc[0]
-                pos = int(row.get("positive_count", 0) or 0)
-                neu = int(row.get("neutral_count",  0) or 0)
-                neg = int(row.get("negative_count", 0) or 0)
-                total = pos + neu + neg or 1
-                tbl = pd.DataFrame([
-                    {"Nhãn": "Tích cực 😊", "Số lượng": pos, "Tỷ lệ": f"{pos/total:.1%}"},
-                    {"Nhãn": "Trung tính 😐", "Số lượng": neu, "Tỷ lệ": f"{neu/total:.1%}"},
-                    {"Nhãn": "Tiêu cực 😞", "Số lượng": neg, "Tỷ lệ": f"{neg/total:.1%}"},
-                ])
-                st.dataframe(tbl, use_container_width=True, hide_index=True)
+                        # Trích dẫn đánh giá thực tế liên quan đến chủ đề
+                        rel_reviews = hub_df[
+                            (hub_df["topics_str"].fillna("").str.contains(topic, regex=False))
+                            & (hub_df["sentiment_final"].astype(str).str.upper() == "NEGATIVE")
+                            & (hub_df["review_text"].fillna("").str.len() > 10)
+                        ].head(2)
+                        if not rel_reviews.empty:
+                            with st.expander(f"Xem đánh giá gốc minh họa ({len(rel_reviews)} mẫu)", expanded=False):
+                                for _, r_ex in rel_reviews.iterrows():
+                                    st.markdown(f"- *\"{str(r_ex['review_text'])[:220]}\"* ({format_date(r_ex['published_date'])})")
 
-        st.markdown("---")
-        st.markdown(f"{badge('PRELIMINARY_EVALUATION', level='warning')}", unsafe_allow_html=True)
-        st.caption("Đánh giá chất lượng mô hình NLP chỉ văn bản tách biệt hoàn toàn với `sentiment_final` vận hành.")
-        if role == "MANAGER":
-            st.page_link(
-                "pages/7_NLP_Model_Evaluation.py",
-                label="Xem đánh giá mô hình NLP →",
-            )
-        else:
-            st.info("Chỉ MANAGER được truy cập trang Đánh giá mô hình NLP.")
-
-# ---------------------------------------------------------------------------
-# TOPIC DISTRIBUTION
-# ---------------------------------------------------------------------------
-section_header("Phân Bố Chủ Đề (Topic Mining)", icon="🏷️")
-if not topic_df.empty:
-    # Tổng hợp theo topic
-    topic_agg = topic_df.groupby("topics").agg(
-        total=("review_count", "sum"),
-        avg_rating=("avg_rating", "mean"),
-    ).reset_index().sort_values("total", ascending=False)
-
-    fig_topic = go.Figure(go.Bar(
-        x=topic_agg["topics"],
-        y=topic_agg["total"],
-        marker_color=CHART_PALETTE[2],
-        hovertemplate="%{x}<br>%{y} reviews<extra></extra>",
-    ))
-    apply_chart_theme(fig_topic, title="Số Review Theo Chủ Đề", height=350,
-                      x_title="Chủ đề", y_title="Số đánh giá")
-    st.plotly_chart(fig_topic, use_container_width=True)
-
-    # Tỷ lệ tiêu cực theo topic
-    if "sentiment_final" in topic_df.columns:
-        neg_by_topic = topic_df[topic_df["sentiment_final"].astype(str).str.upper() == "NEGATIVE"].groupby("topics").agg(
-            neg_count=("review_count", "sum")
-        ).reset_index()
-        all_by_topic = topic_df.groupby("topics").agg(total=("review_count", "sum")).reset_index()
-        neg_rate_df = pd.merge(neg_by_topic, all_by_topic, on="topics")
-        neg_rate_df["neg_rate"] = neg_rate_df["neg_count"] / neg_rate_df["total"]
-        neg_rate_df = neg_rate_df.sort_values("neg_rate", ascending=False)
-
-        section_header("Tỷ Lệ Review Tiêu Cực Theo Chủ Đề", icon="⚠️")
-        fig_neg = go.Figure(go.Bar(
-            x=neg_rate_df["topics"],
-            y=neg_rate_df["neg_rate"],
-            marker_color="#EF4444",
-            hovertemplate="%{x}<br>Tỷ lệ tiêu cực: %{y:.1%}<extra></extra>",
-        ))
-        apply_chart_theme(fig_neg, title="Tỷ Lệ Review Tiêu Cực Theo Chủ Đề", height=350)
-        fig_neg.update_yaxes(tickformat=".0%")
-        st.plotly_chart(fig_neg, use_container_width=True)
-else:
-    empty_state("Không có dữ liệu topic distribution.")
-
-# ---------------------------------------------------------------------------
-# OPERATIONAL INSIGHTS từ reviews/insights.py
-# ---------------------------------------------------------------------------
-section_header("Operational Insights", icon="💡")
-notice(
-    "Insights bên dưới được sinh bởi <code>reviews/insights.py</code> từ kết quả NLP đã lưu. "
-    "Các trường <code>root_causes</code>, <code>quick_win</code>, <code>kpi_target</code> là <strong>template tham chiếu</strong>, "
-    "không phải kết quả suy luận nguyên nhân của AI.",
-    type="info",
-)
-
-try:
-    from reviews.insights import generate_operational_insights  # type: ignore
-    with st.spinner("Đang tải insights từ reviews/insights.py..."):
-        rr = load_review_insights_data(selected_cinema_key)
-        if rr.attrs.get("db_error"):
-            st.error("❌ ERROR / UNAVAILABLE: Không thể tải dữ liệu insights từ cơ sở dữ liệu.")
-        elif not rr.empty:
-            insights = generate_operational_insights(rr)
-            if insights:
-                for ins in insights[:5]:  # Giới hạn 5 insights
-                    with st.expander(f"💡 {ins.get('title', 'Insight')}", expanded=False):
-                        st.markdown(f"**Mức ưu tiên:** {ins.get('priority', 'N/A')}")
-                        st.markdown(f"**Chủ đề:** {ins.get('topic', 'N/A')}")
-                        st.markdown(f"**Số review:** {ins.get('n', 0)}")
-                        if ins.get("negative_rate"):
-                            st.markdown(f"**Tỷ lệ tiêu cực:** {ins['negative_rate']:.1%}")
-                        if ins.get("avg_rating"):
-                            st.markdown(f"**Điểm TB:** {ins['avg_rating']:.1f} ⭐")
+            st.markdown("### 🌟 NÊN DUY TRÌ")
+            if not keep_list:
+                st.caption("Chưa có chủ đề nào đạt nhóm duy trì.")
             else:
-                empty_state("Không đủ dữ liệu để sinh insights (cần ≥ 10 reviews).")
-        else:
-            empty_state("Không có dữ liệu review để sinh insights.")
-except Exception:
-    notice("Không thể tải operational insights từ module phân tích.", type="warning")
+                for ins in keep_list:
+                    topic = ins["topic"]
+                    with st.container(border=True):
+                        st.markdown(
+                            f"**{ins['icon']} Duy trì điểm mạnh: {_html.escape(topic)}** &nbsp; "
+                            f"{badge('Tích cực', level='success')}",
+                            unsafe_allow_html=True,
+                        )
+                        st.markdown(
+                            f"**Ghi nhận:** Có **{ins['n']}** lượt khách nhắc đến chủ đề này, "
+                            f"tỷ lệ phàn nàn thấp ({ins['pct_negative']:.1f}%)"
+                            + (f", điểm trung bình {ins['avg_rating']:.1f}/5 sao." if ins.get("avg_rating") else ".")
+                        )
+                        rel_pos = hub_df[
+                            (hub_df["topics_str"].fillna("").str.contains(topic, regex=False))
+                            & (hub_df["sentiment_final"].astype(str).str.upper() == "POSITIVE")
+                            & (hub_df["review_text"].fillna("").str.len() > 10)
+                        ].head(2)
+                        if not rel_pos.empty:
+                            with st.expander(f"Xem phản hồi khen ngợi ({len(rel_pos)} mẫu)", expanded=False):
+                                for _, r_ex in rel_pos.iterrows():
+                                    st.markdown(f"- *\"{str(r_ex['review_text'])[:220]}\"* ({format_date(r_ex['published_date'])})")
 
 # ---------------------------------------------------------------------------
-# CHI TIẾT REVIEW GỐC (MANAGER chỉ — ghi rõ mẫu giới hạn 200 dòng)
+# THÔNG TIN KỸ THUẬT & KIỂM ĐỊNH KHOA HỌC (THU GỌN)
 # ---------------------------------------------------------------------------
-if role == "MANAGER":
-    sample_n = len(nlp_df) if not nlp_df.empty else 0
-    with st.expander(
-        f"📋 Mẫu dữ liệu review gốc — {selected_cinema_name} (mẫu {sample_n}/{total_reviews_cinema:,} reviews mới nhất)",
-        expanded=False,
-    ):
-        if not nlp_df.empty:
-            # Không lộ dữ liệu cá nhân (chỉ hiện review_id, rating, date, sentiment, topics)
-            safe_cols = [c for c in [
-                "review_id", "cinema_name", "rating", "published_date",
-                "sentiment_final", "topics", "sentiment_score"
-            ] if c in nlp_df.columns]
-            data_table(nlp_df[safe_cols], download_name="reviews_sample.csv", key="review_detail")
-            notice(
-                f"⚠️ Bảng trên chỉ là <strong>mẫu {sample_n}/{total_reviews_cinema:,} reviews mới nhất</strong> (giới hạn 200 dòng) "
-                "và ẩn các thông tin định danh cá nhân (PII).", type="info"
-            )
-        else:
-            empty_state("Không có dữ liệu review chi tiết.")
+with st.expander("🔬 Thông tin kỹ thuật & kiểm định khoa học (dành cho nghiên cứu)", expanded=False):
+    session_nlp_eval = st.session_state.get("nlp_eval_result")
+    if session_nlp_eval and "sentiment" in session_nlp_eval:
+        _sess_status = str(session_nlp_eval.get("status", "PRELIMINARY_EVALUATION"))
+        _sess_official = bool(session_nlp_eval.get("is_official_result", False))
+        _sess_acc = session_nlp_eval["sentiment"].get("accuracy")
+        _sess_n = session_nlp_eval.get("n_annotated", 0)
+        session_eval_line = (
+            f"3. **Kết quả đánh giá tải lên trong phiên hiện tại:** "
+            f"{_sess_n} mẫu hợp lệ, Accuracy = {_sess_acc}, trạng thái `{_sess_status}` "
+            f"(`is_official_result = {_sess_official}`)."
+        )
+    else:
+        session_eval_line = (
+            "3. **Kết quả đánh giá trong phiên hiện tại:** Chưa có tệp đánh giá mới nào được chạy trong phiên làm việc này."
+        )
+
+    st.markdown(
+        "**Lưu ý khoa học (Tách biệt dữ liệu vận hành & kiểm định):**\n"
+        "1. **Dự đoán vận hành (`sentiment_final`):** Nhãn cảm xúc trên review vận hành là dự đoán của mô hình NLP (không phải mọi review vận hành đều có nhãn tham chiếu từ người gán nhãn).\n"
+        "2. **Đánh giá sơ bộ đã ghi nhận (`ANN_01`):** Đã hoàn thành **165/165** đánh giá văn bản "
+        "(Sentiment Accuracy = **0.7091**, Sentiment Macro-F1 = **0.6239**, Topic Micro-F1 = **0.6228**, "
+        "trạng thái `PRELIMINARY_EVALUATION`, `is_official_result = False`). "
+        "Hiện **chưa có Gold Standard hai người xác nhận độc lập** và **chưa công bố Cohen's Kappa chính thức**.\n"
+        f"{session_eval_line}"
+    )
+
+    if role == "MANAGER":
+        st.page_link("pages/7_NLP_Model_Evaluation.py", label="Mở trang Đánh giá mô hình NLP (Nghiên cứu) →")
+    else:
+        st.info("Chỉ MANAGER được truy cập trang Đánh giá mô hình NLP.")

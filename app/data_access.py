@@ -1049,7 +1049,7 @@ def load_review_insights_data(cinema_key: int) -> pd.DataFrame:
         eng = _engine()
         sql = text("""
             SELECT rr.review_id, rr.cinema_key, rr.rating, rr.published_date,
-                   nl.sentiment_final, nl.topics
+                   rr.review_text, nl.sentiment_final, nl.topics
             FROM cinema_dw.review_raw rr
             LEFT JOIN cinema_dw.review_nlp nl ON rr.review_id = nl.review_id
             WHERE rr.cinema_key = :ck
@@ -1059,6 +1059,114 @@ def load_review_insights_data(cinema_key: int) -> pd.DataFrame:
     except Exception:
         logger.exception("Error loading review insights data")
         return _error_df("Không thể tải dữ liệu insights review.")
+
+
+@st.cache_data(ttl=300, show_spinner=False)
+def load_reviews_hub_data(
+    cinema_key: Optional[int] = None,
+    limit: int = 1000,
+) -> pd.DataFrame:
+    """
+    Tải danh sách đánh giá gốc từ Google Maps kèm kết quả NLP và link nguồn rạp.
+    Không chứa PII (author_name không được lưu trong review_raw).
+    """
+    try:
+        eng = _engine()
+        cinema_clause = "AND rr.cinema_key = :cinema_key" if cinema_key is not None else ""
+        params: dict[str, Any] = {"limit": int(limit)}
+        if cinema_key is not None:
+            params["cinema_key"] = cinema_key
+        sql = text(f"""
+            SELECT
+                rr.review_id,
+                rr.cinema_key,
+                c.cinema_name,
+                rr.rating,
+                rr.review_text,
+                rr.has_text,
+                rr.published_date,
+                rr.likes_count,
+                rr.is_processed,
+                rs.maps_url,
+                nl.sentiment_final,
+                nl.sentiment_score,
+                COALESCE(array_to_string(nl.topics, ', '), '') AS topics_str,
+                nl.topics
+            FROM cinema_dw.review_raw rr
+            JOIN cinema_dw.dim_cinema c ON rr.cinema_key = c.cinema_key
+            LEFT JOIN cinema_dw.review_source rs ON rr.cinema_key = rs.cinema_key
+            LEFT JOIN cinema_dw.review_nlp nl ON rr.review_id = nl.review_id
+            WHERE 1=1
+            {cinema_clause}
+            ORDER BY rr.published_date DESC, rr.raw_id DESC
+            LIMIT :limit
+        """)
+        with eng.connect() as conn:
+            return pd.read_sql(sql, conn, params=params)
+    except Exception:
+        logger.exception("Error loading reviews hub data")
+        return _error_df("Không thể tải danh sách đánh giá gốc từ cơ sở dữ liệu.")
+
+
+@st.cache_data(ttl=120, show_spinner=False)
+def load_review_sync_status(cinema_key: Optional[int] = None) -> pd.DataFrame:
+    """
+    Tải trạng thái cấu hình nguồn Google Maps và lần đồng bộ gần nhất theo từng rạp.
+    Tách biệt rõ last_sync_at (review_import_log.imported_at) với latest_review_date.
+    """
+    try:
+        eng = _engine()
+        cinema_clause = "WHERE c.cinema_key = :cinema_key" if cinema_key is not None else ""
+        params: dict[str, Any] = {"cinema_key": cinema_key} if cinema_key is not None else {}
+        sql = text(f"""
+            SELECT
+                c.cinema_key,
+                c.cinema_id,
+                c.cinema_name,
+                rs.google_place_id,
+                rs.maps_url,
+                COALESCE(rs.is_active, FALSE) AS is_active,
+                COUNT(rr.raw_id) AS stored_reviews,
+                MAX(rr.published_date) AS latest_review_date,
+                COUNT(CASE WHEN rr.is_processed THEN 1 END) AS processed_reviews,
+                (
+                    SELECT MAX(l.imported_at)
+                    FROM cinema_dw.review_import_log l
+                    WHERE l.cinema_key = c.cinema_key
+                ) AS last_sync_at,
+                (
+                    SELECT l2.rows_new
+                    FROM cinema_dw.review_import_log l2
+                    WHERE l2.cinema_key = c.cinema_key
+                    ORDER BY l2.imported_at DESC, l2.import_id DESC
+                    LIMIT 1
+                ) AS last_rows_new,
+                (
+                    SELECT l3.rows_dup
+                    FROM cinema_dw.review_import_log l3
+                    WHERE l3.cinema_key = c.cinema_key
+                    ORDER BY l3.imported_at DESC, l3.import_id DESC
+                    LIMIT 1
+                ) AS last_rows_dup,
+                (
+                    SELECT l4.rows_skipped
+                    FROM cinema_dw.review_import_log l4
+                    WHERE l4.cinema_key = c.cinema_key
+                    ORDER BY l4.imported_at DESC, l4.import_id DESC
+                    LIMIT 1
+                ) AS last_rows_skipped
+            FROM cinema_dw.dim_cinema c
+            LEFT JOIN cinema_dw.review_source rs ON c.cinema_key = rs.cinema_key
+            LEFT JOIN cinema_dw.review_raw rr ON c.cinema_key = rr.cinema_key
+            {cinema_clause}
+            GROUP BY c.cinema_key, c.cinema_id, c.cinema_name, rs.google_place_id, rs.maps_url, rs.is_active
+            ORDER BY c.cinema_key
+        """)
+        with eng.connect() as conn:
+            return pd.read_sql(sql, conn, params=params)
+    except Exception:
+        logger.exception("Error loading review sync status")
+        return _error_df("Không thể tải trạng thái đồng bộ đánh giá.")
 
 
 # ---------------------------------------------------------------------------
