@@ -884,3 +884,237 @@ def compare_scenarios(
         )
 
     return rows
+
+
+# ---------------------------------------------------------------------------
+# Behavioral Cross-Effect Simulation (Phase F.4)
+# ---------------------------------------------------------------------------
+
+def simulate_behavioral_scenario(
+    baseline: BaselineMetrics,
+    price_change_pct: float = 0.0,
+    volume_change_pct: float = 0.0,
+    fnb_promo_discount_pct: float = 0.0,
+    fnb_attach_boost_pp: float = 0.0,
+    weight_always_fnb: float = 0.25,
+    weight_never_fnb: float = 0.35,
+    weight_price_sensitive: float = 0.40,
+    sensitivity_ticket_to_fnb: float = 0.60,
+    ticket_demand_elasticity: float = 0.0,
+    scenario_name: Optional[str] = None,
+) -> ScenarioResult:
+    """
+    Mô phỏng kịch bản hành vi kết hợp Giá vé × Lượng khách × Quyết định mua bắp nước.
+
+    Mô hình 3 nhóm giả định (user-defined assumptions, không suy diễn từ dữ liệu cá nhân):
+    - Nhóm A (Thường mua bắp nước): xác suất mua ổn định (mặc định 0.85).
+    - Nhóm B (Không mua bắp nước): xác suất mua rất thấp/bằng 0 (mặc định 0.00).
+    - Nhóm C (Cân nhắc theo tổng chi phí): xác suất mua giảm khi giá vé tăng,
+      tăng khi giá vé giảm hoặc có ưu đãi combo bắp nước.
+    """
+    p_chg = _validate_finite_float(price_change_pct, "price_change_pct")
+    v_chg = _validate_finite_float(volume_change_pct, "volume_change_pct")
+    f_disc = _validate_finite_float(fnb_promo_discount_pct, "fnb_promo_discount_pct")
+    f_boost = _validate_finite_float(fnb_attach_boost_pp, "fnb_attach_boost_pp")
+    w_a = _validate_finite_float(weight_always_fnb, "weight_always_fnb")
+    w_b = _validate_finite_float(weight_never_fnb, "weight_never_fnb")
+    w_c = _validate_finite_float(weight_price_sensitive, "weight_price_sensitive")
+    sens_fnb = _validate_finite_float(sensitivity_ticket_to_fnb, "sensitivity_ticket_to_fnb")
+    elast_tkt = _validate_finite_float(ticket_demand_elasticity, "ticket_demand_elasticity")
+
+    if not (PRICE_CHANGE_MIN <= p_chg <= PRICE_CHANGE_MAX):
+        raise ValueError(f"price_change_pct ({p_chg:.2%}) ngoài biên [{PRICE_CHANGE_MIN:.0%}, {PRICE_CHANGE_MAX:.0%}].")
+    if not (QTY_CHANGE_MIN <= v_chg <= QTY_CHANGE_MAX):
+        raise ValueError(f"volume_change_pct ({v_chg:.2%}) ngoài biên [{QTY_CHANGE_MIN:.0%}, {QTY_CHANGE_MAX:.0%}].")
+    if not (0.0 <= f_disc <= 0.50):
+        raise ValueError("fnb_promo_discount_pct phải nằm trong [0%, 50%].")
+    if not (-0.50 <= f_boost <= 0.50):
+        raise ValueError("fnb_attach_boost_pp phải nằm trong [-50%, +50%].")
+    for w_name, w_val in [("weight_always_fnb", w_a), ("weight_never_fnb", w_b), ("weight_price_sensitive", w_c)]:
+        if not (0.0 <= w_val <= 1.0):
+            raise ValueError(f"{w_name} phải nằm trong [0, 1].")
+    if abs((w_a + w_b + w_c) - 1.0) > 1e-6:
+        raise ValueError(f"Tổng tỷ trọng 3 nhóm hành vi phải bằng 100% (hiện tại: {(w_a + w_b + w_c):.4f}).")
+    if sens_fnb < 0.0 or sens_fnb > 3.0:
+        raise ValueError("sensitivity_ticket_to_fnb phải nằm trong [0.0, 3.0].")
+    if elast_tkt < 0.0 or elast_tkt > 3.0:
+        raise ValueError("ticket_demand_elasticity phải nằm trong [0.0, 3.0].")
+
+    params = {
+        "price_change_pct": round(p_chg, 6),
+        "volume_change_pct": round(v_chg, 6),
+        "fnb_promo_discount_pct": round(f_disc, 6),
+        "fnb_attach_boost_pp": round(f_boost, 6),
+        "weight_always_fnb": round(w_a, 6),
+        "weight_never_fnb": round(w_b, 6),
+        "weight_price_sensitive": round(w_c, 6),
+        "sensitivity_ticket_to_fnb": round(sens_fnb, 6),
+        "ticket_demand_elasticity": round(elast_tkt, 6),
+    }
+    sid = _make_scenario_id(baseline.fingerprint, "BEHAVIORAL_WHAT_IF", params)
+    name = scenario_name or "Mô phỏng hành vi Vé & Bắp nước"
+
+    assumptions = [
+        "3 nhóm hành vi (Thường mua / Không mua / Cân nhắc theo tổng chi phí) là giả định kịch bản do người dùng cấu hình, không phải phân khúc đo lường sẵn từ dữ liệu cá nhân.",
+        "Tỷ lệ giao dịch mua bắp nước (fnb_txn_count / ticket_txn_count) là tỷ lệ cấp hóa đơn, dùng làm mốc tham chiếu cho kịch bản.",
+        "Đây là kết quả mô phỏng theo giả định, không phải dự báo chắc chắn.",
+    ]
+    limitations = list(baseline.limitations) + [
+        "Độ nhạy hành vi là tham số giả định, chưa có kiểm định thực nghiệm về độ co giãn giá cá nhân.",
+    ]
+    warnings: list[str] = list(baseline.warnings)
+
+    if (
+        baseline.ticket_qty_clean <= 0
+        or baseline.atp_clean is None
+        or baseline.ticket_txn_count <= 0
+    ):
+        return ScenarioResult(
+            scenario_id=sid,
+            scenario_name=name,
+            cinema_key=baseline.cinema_key,
+            start_date=baseline.start_date,
+            end_date=baseline.end_date,
+            scenario_type="BEHAVIORAL_WHAT_IF",
+            parameters=params,
+            baseline_metrics=baseline.to_dict(),
+            scenario_metrics={},
+            absolute_deltas={},
+            percentage_deltas={},
+            assumptions=assumptions,
+            limitations=limitations,
+            validation_status="INSUFFICIENT_DATA",
+            warnings=warnings + ["Không đủ dữ liệu nền (vé hoặc giao dịch = 0) để mô phỏng."],
+            baseline_fingerprint=baseline.fingerprint,
+        )
+
+    is_zero_change = (
+        abs(p_chg) < 1e-12
+        and abs(v_chg) < 1e-12
+        and abs(f_disc) < 1e-12
+        and abs(f_boost) < 1e-12
+    )
+
+    baseline_attach = float(baseline.attach_rate or 0.0)
+    p_a = 0.85
+    p_b = 0.0
+    p_c0 = max(0.0, min(1.0, (baseline_attach - w_a * p_a - w_b * p_b) / w_c)) if w_c > 0 else 0.0
+    implied_base = w_a * p_a + w_b * p_b + w_c * p_c0
+
+    # Nhóm C phản ứng nghịch chiều với tăng giá vé, thuận chiều với ưu đãi combo
+    p_c_eff = max(0.0, min(1.0, p_c0 - sens_fnb * p_chg + f_boost))
+    model_attach = w_a * p_a + w_b * p_b + w_c * p_c_eff
+
+    if is_zero_change:
+        effective_attach = baseline_attach
+        potential_qty = baseline.ticket_qty_clean
+        feasible_qty = baseline.ticket_qty_clean
+        unmet_qty = 0
+        feasible_ticket_rev = baseline.ticket_revenue_clean
+        potential_ticket_rev = baseline.ticket_revenue_clean
+        scenario_fnb_rev = baseline.fnb_revenue_clean
+        scenario_atp = baseline.atp_clean
+    else:
+        effective_attach = max(0.0, min(1.0, baseline_attach + (model_attach - implied_base)))
+        qty_factor = max(0.10, min(3.00, 1.0 + v_chg - elast_tkt * p_chg))
+        potential_qty = _round_half_up(baseline.ticket_qty_clean * qty_factor)
+        cap = baseline.available_showtime_capacity
+        if cap is not None and cap >= 0:
+            feasible_qty = min(potential_qty, cap)
+            unmet_qty = max(0, potential_qty - cap)
+        else:
+            feasible_qty = potential_qty
+            unmet_qty = 0
+
+        scenario_atp = baseline.atp_clean * (1.0 + p_chg)
+        potential_ticket_rev = potential_qty * scenario_atp
+        feasible_ticket_rev = feasible_qty * scenario_atp
+
+        qty_ratio = feasible_qty / baseline.ticket_qty_clean
+        attach_ratio = (effective_attach / baseline_attach) if baseline_attach > 0 else 0.0
+        fnb_price_factor = 1.0 - f_disc
+        scenario_fnb_rev = baseline.fnb_revenue_clean * qty_ratio * attach_ratio * fnb_price_factor
+
+    base_total = baseline.ticket_revenue_clean + baseline.fnb_revenue_clean
+    scenario_total = feasible_ticket_rev + scenario_fnb_rev
+    ticket_delta = feasible_ticket_rev - baseline.ticket_revenue_clean
+    fnb_delta = scenario_fnb_rev - baseline.fnb_revenue_clean
+    total_delta = scenario_total - base_total
+
+    cap = baseline.available_showtime_capacity
+    scenario_occ = (feasible_qty / cap) if (cap is not None and cap > 0) else baseline.weighted_occupancy
+
+    if unmet_qty > 0:
+        val_status = "CAPACITY_EXCEEDED"
+        op_status = "CAPACITY_EXCEEDED"
+        warnings.append(f"Lượng khách giả định vượt sức chứa hiện có ({unmet_qty:,} vé chưa thể đáp ứng).")
+    else:
+        val_status = "VALID"
+        op_status = "FEASIBLE"
+
+    # Diễn giải đánh đổi (trade-off) bằng tiếng Việt dễ hiểu
+    if is_zero_change:
+        tradeoff_msg = "Không có thay đổi so với mức lịch sử."
+    elif ticket_delta > 0 and fnb_delta < 0:
+        tradeoff_msg = (
+            "Doanh thu vé dự kiến tăng, nhưng doanh thu bắp nước có thể giảm do nhóm khách cân nhắc chi phí hạn chế mua kèm."
+        )
+    elif ticket_delta < 0 and fnb_delta > 0:
+        tradeoff_msg = (
+            "Giảm giá vé hoặc ưu đãi combo giúp thu hút thêm lượt mua bắp nước, phần nào bù đắp cho doanh thu vé."
+        )
+    elif p_chg > 0 and fnb_delta < 0:
+        tradeoff_msg = "Trong giả định này, việc tăng giá vé có thể làm giảm nhu cầu mua bắp nước."
+    elif total_delta > 0:
+        tradeoff_msg = "Cả doanh thu vé và bắp nước đều có xu hướng cải thiện trong giả định này."
+    else:
+        tradeoff_msg = "Tổng doanh thu dự kiến giảm theo các giả định hiện tại."
+
+    scenario_metrics = {
+        "ticket_revenue_clean": feasible_ticket_rev,
+        "potential_ticket_revenue_clean": potential_ticket_rev,
+        "fnb_revenue_clean": scenario_fnb_rev,
+        "total_revenue_clean": scenario_total,
+        "ticket_qty_clean": feasible_qty,
+        "feasible_ticket_qty": feasible_qty,
+        "potential_ticket_qty": potential_qty,
+        "unmet_demand_tickets": unmet_qty,
+        "atp_clean": scenario_atp,
+        "attach_rate": effective_attach,
+        "occupancy": scenario_occ,
+        "group_c_fnb_prob": p_c_eff,
+        "tradeoff_summary": tradeoff_msg,
+    }
+    absolute_deltas = {
+        "ticket_revenue_delta": ticket_delta,
+        "fnb_revenue_delta": fnb_delta,
+        "total_revenue_delta": total_delta,
+        "ticket_qty_delta": feasible_qty - baseline.ticket_qty_clean,
+        "attach_rate_delta_pp": (effective_attach - baseline_attach) * 100.0,
+    }
+    percentage_deltas = {
+        "ticket_revenue_delta_pct": (ticket_delta / baseline.ticket_revenue_clean) if baseline.ticket_revenue_clean > 0 else None,
+        "fnb_revenue_delta_pct": (fnb_delta / baseline.fnb_revenue_clean) if baseline.fnb_revenue_clean > 0 else None,
+        "total_revenue_delta_pct": (total_delta / base_total) if base_total > 0 else None,
+    }
+
+    return ScenarioResult(
+        scenario_id=sid,
+        scenario_name=name,
+        cinema_key=baseline.cinema_key,
+        start_date=baseline.start_date,
+        end_date=baseline.end_date,
+        scenario_type="BEHAVIORAL_WHAT_IF",
+        parameters=params,
+        baseline_metrics=baseline.to_dict(),
+        scenario_metrics=scenario_metrics,
+        absolute_deltas=absolute_deltas,
+        percentage_deltas=percentage_deltas,
+        assumptions=assumptions,
+        limitations=limitations,
+        validation_status=val_status,
+        warnings=warnings,
+        baseline_fingerprint=baseline.fingerprint,
+        capacity_check_scope="PERIOD_AGGREGATE",
+        operational_feasibility_status=op_status,
+    )
