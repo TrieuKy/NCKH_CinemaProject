@@ -315,6 +315,7 @@ def render_sidebar_navigation(user: dict[str, Any]) -> None:
             st.page_link("pages/2_RFM_Segmentation.py", label="Phân khúc khách hàng RFM",  icon=":material/group:")
             st.page_link("pages/3_Forecasting.py",      label="Dự báo nhu cầu vé",         icon=":material/trending_up:")
             st.page_link("pages/4_Review_Analytics.py", label="Phân tích đánh giá",        icon=":material/reviews:")
+            st.page_link("pages/7_NLP_Model_Evaluation.py", label="Đánh giá mô hình NLP", icon=":material/analytics:")
             st.page_link("pages/5_DSS_Dashboard.py",    label="Đề xuất vận hành DSS",      icon=":material/lightbulb:")
             st.page_link("pages/6_What_If_Analysis.py", label="Mô phỏng What-If",          icon=":material/tune:")
             st.page_link("pages/0_Thu_vien_thanh_phan.py", label="Thư viện thành phần",    icon=":material/widgets:")

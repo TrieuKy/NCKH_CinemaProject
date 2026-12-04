@@ -373,8 +373,8 @@ def dataframe_to_safe_csv(df: pd.DataFrame) -> bytes:
     """Xuất DataFrame ra bytes UTF-8-SIG đã chống CSV formula injection."""
     safe_df = df.copy()
     for col in safe_df.columns:
-        if safe_df[col].dtype == object:
-            safe_df[col] = safe_df[col].apply(sanitize_csv_cell)
+        if not pd.api.types.is_numeric_dtype(safe_df[col]):
+            safe_df[col] = safe_df[col].map(sanitize_csv_cell)
     return safe_df.to_csv(index=False, encoding="utf-8-sig").encode("utf-8-sig")
 
 

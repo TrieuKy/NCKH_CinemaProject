@@ -141,7 +141,7 @@ def inspect_annotation_file(csv_path: Path) -> Tuple[pd.DataFrame, Dict[str, Any
     Raise ValueError nếu thiếu cột bắt buộc, chứa cột rò rỉ NLP/rating, hoặc có review_id trùng lặp.
     Trả về (df_đã_chuẩn_hóa, báo_cáo_chất_lượng).
     """
-    df = pd.read_csv(csv_path, dtype=str).fillna("")
+    df = pd.read_csv(csv_path, dtype=str, encoding="utf-8-sig").fillna("")
     leakage_cols = FORBIDDEN_LEAKAGE_COLUMNS & set(df.columns)
     if leakage_cols:
         raise ValueError(
@@ -444,7 +444,7 @@ def inspect_gold_standard_file(csv_path: Path) -> Tuple[pd.DataFrame, Dict[str, 
         không tự động hoàn thành các dòng PENDING_ADJUDICATION.
       - Trạng thái xác nhận cuối gold_standard_status == 'CONFIRMED' trên toàn bộ tập.
     """
-    df = pd.read_csv(csv_path, dtype=str).fillna("")
+    df = pd.read_csv(csv_path, dtype=str, encoding="utf-8-sig").fillna("")
     leakage_cols = FORBIDDEN_LEAKAGE_COLUMNS & set(df.columns)
     if leakage_cols:
         raise ValueError(
@@ -676,17 +676,74 @@ def confirm_gold_standard(
     return report
 
 
+def compute_row_level_predictions(
+    eval_df: pd.DataFrame,
+    sentiment_col: str,
+    topics_col: str,
+) -> pd.DataFrame:
+    """
+    Sinh dự đoán cấp từng dòng (text-only) và cờ heuristic phục vụ cả tổng hợp metric
+    lẫn trình khám phá dự đoán đúng/sai trong UI.
+    """
+    work_df = eval_df.copy()
+    work_df["pred_sentiment_text"] = work_df["review_text"].apply(
+        lambda t: sentiment_from_text(t) or "NEUTRAL"
+    )
+    work_df["pred_topics"] = work_df["review_text"].apply(extract_topics)
+    work_df["is_sentiment_correct"] = work_df[sentiment_col] == work_df["pred_sentiment_text"]
+    work_df["has_negation"] = work_df["review_text"].str.contains(_NEG_PATTERN, regex=True)
+    work_df["is_short_text"] = work_df["review_text"].str.len() < 15
+    work_df["is_non_viet_accent"] = ~work_df["review_text"].str.contains(_VIET_PATTERN, regex=True)
+    work_df["is_multi_topic"] = work_df[topics_col].apply(len) > 1
+
+    def _build_flags(row: pd.Series) -> List[str]:
+        flags: List[str] = []
+        if bool(row["has_negation"]):
+            flags.append("Phủ định")
+        if bool(row["is_short_text"]):
+            flags.append("Văn bản ngắn (<15 ký tự)")
+        if bool(row["is_non_viet_accent"]):
+            flags.append("Không có dấu tiếng Việt")
+        if bool(row["is_multi_topic"]):
+            flags.append("Nhiều chủ đề")
+        if not flags:
+            flags.append("Khác")
+        return flags
+
+    work_df["heuristic_flags"] = work_df.apply(_build_flags, axis=1)
+    return work_df
+
+
+def _row_records_for_ui(
+    work_df: pd.DataFrame,
+    sentiment_col: str,
+    topics_col: str,
+) -> List[Dict[str, Any]]:
+    """Chuyển kết quả dự đoán từng dòng thành danh sách dict gọn nhẹ cho UI & export."""
+    records: List[Dict[str, Any]] = []
+    for _, r in work_df.iterrows():
+        records.append(
+            {
+                "review_id": str(r["review_id"]),
+                "review_text": str(r["review_text"]),
+                "human_sentiment": str(r[sentiment_col]),
+                "pred_sentiment": str(r["pred_sentiment_text"]),
+                "is_correct": bool(r["is_sentiment_correct"]),
+                "human_topics": list(r[topics_col]),
+                "pred_topics": list(r["pred_topics"]),
+                "heuristic_flags": list(r["heuristic_flags"]),
+            }
+        )
+    return records
+
+
 def _compute_nlp_metrics(
     eval_df: pd.DataFrame,
     sentiment_col: str,
     topics_col: str,
 ) -> Dict[str, Any]:
     """Tính metric đánh giá sentiment_from_text và extract_topics (chỉ dùng review_text)."""
-    work_df = eval_df.copy()
-    work_df["pred_sentiment_text"] = work_df["review_text"].apply(
-        lambda t: sentiment_from_text(t) or "NEUTRAL"
-    )
-    work_df["pred_topics"] = work_df["review_text"].apply(extract_topics)
+    work_df = compute_row_level_predictions(eval_df, sentiment_col, topics_col)
 
     y_true_s = work_df[sentiment_col].tolist()
     y_pred_s = work_df["pred_sentiment_text"].tolist()
@@ -732,21 +789,13 @@ def _compute_nlp_metrics(
         for i, lbl in enumerate(ALL_TOPICS)
     }
 
-    sent_errors = work_df[work_df[sentiment_col] != work_df["pred_sentiment_text"]]
+    sent_errors = work_df[~work_df["is_sentiment_correct"]]
     error_breakdown = {
         "total_sentiment_errors": int(len(sent_errors)),
-        "negation_errors": int(
-            sent_errors["review_text"].str.contains(_NEG_PATTERN, regex=True).sum()
-        ),
-        "short_text_errors_lt15": int(
-            (sent_errors["review_text"].str.len() < 15).sum()
-        ),
-        "non_viet_accent_errors": int(
-            (~sent_errors["review_text"].str.contains(_VIET_PATTERN, regex=True)).sum()
-        ),
-        "multi_topic_errors": int(
-            (sent_errors[topics_col].apply(len) > 1).sum()
-        ),
+        "negation_errors": int(sent_errors["has_negation"].sum()),
+        "short_text_errors_lt15": int(sent_errors["is_short_text"].sum()),
+        "non_viet_accent_errors": int(sent_errors["is_non_viet_accent"].sum()),
+        "multi_topic_errors": int(sent_errors["is_multi_topic"].sum()),
         "sample_errors": [
             {
                 "review_id": r["review_id"],
@@ -773,6 +822,7 @@ def _compute_nlp_metrics(
             "per_label": per_label_topics,
         },
         "error_analysis": error_breakdown,
+        "row_predictions": _row_records_for_ui(work_df, sentiment_col, topics_col),
     }
 
 
@@ -874,6 +924,7 @@ def evaluate_ground_truth(
             "sentiment": metrics["sentiment"],
             "topics": metrics["topics"],
             "error_analysis": metrics["error_analysis"],
+            "row_predictions": metrics["row_predictions"],
             "inter_annotator_agreement": None,
         }
 
@@ -1029,6 +1080,7 @@ def evaluate_ground_truth(
             result["sentiment"] = metrics["sentiment"]
             result["topics"] = metrics["topics"]
             result["error_analysis"] = metrics["error_analysis"]
+            result["row_predictions"] = metrics["row_predictions"]
         return result
 
     # Nhánh 3: Chỉ có 1 annotator (ví dụ ANN_01)
@@ -1059,6 +1111,7 @@ def evaluate_ground_truth(
         "sentiment": metrics["sentiment"],
         "topics": metrics["topics"],
         "error_analysis": metrics["error_analysis"],
+        "row_predictions": metrics["row_predictions"],
         "inter_annotator_agreement": None,
     }
 
