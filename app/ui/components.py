@@ -185,7 +185,8 @@ def kpi_card(
     # Xử lý delta nếu có
     delta_html = ""
     if delta_text is not None:
-        delta_html = f'<div class="kpi-delta delta-flat">{delta_text}</div>'
+        safe_delta_text = _html.escape(str(delta_text))
+        delta_html = f'<div class="kpi-delta delta-flat">{safe_delta_text}</div>'
     elif delta is not None:
         d_info = format_delta(delta, reverse_color=reverse_delta_color)
         color_class = f"delta-{d_info['direction']}"
@@ -265,9 +266,10 @@ def badge(text: str, level: str = "info", size: str = "normal") -> str:
         else:
             bg, color, border = "#F1F5F9", "#475569", "#CBD5E1"
 
+    safe_badge_text = _html.escape(str(text))
     return (
         f'<span class="custom-badge" style="background-color: {bg}; color: {color}; '
-        f'border: 1px solid {border}; font-size: {font_size}; padding: {padding};">{text}</span>'
+        f'border: 1px solid {border}; font-size: {font_size}; padding: {padding};">{safe_badge_text}</span>'
     )
 
 

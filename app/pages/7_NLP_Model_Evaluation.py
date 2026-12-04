@@ -19,6 +19,7 @@ Quy tắc khoa học & bảo mật:
 
 from __future__ import annotations
 
+import html as _html
 import json
 import sys
 import tempfile
@@ -197,10 +198,12 @@ with act_left:
         status_val = str(eval_result["status"])
         is_official = bool(eval_result.get("is_official_result", False))
         badge_lvl = "success" if is_official else "warning"
+        safe_fn = _html.escape(eval_filename)
+        fn_part = f" · Tệp: <b>{safe_fn}</b> ({_html.escape(eval_timestamp)})" if eval_filename else ""
         st.markdown(
             f"{badge(status_val, level=badge_lvl)} "
             f"&nbsp;<code>is_official_result = {is_official}</code>"
-            + (f" · Tệp: <b>{eval_filename}</b> ({eval_timestamp})" if eval_filename else ""),
+            + fn_part,
             unsafe_allow_html=True,
         )
     else:
@@ -221,8 +224,9 @@ with act_right:
 
 # Banner cảnh báo khoa học
 if eval_result and eval_result.get("is_official_result"):
+    safe_fn = _html.escape(eval_filename)
     notice(
-        f"<b>FINAL_EVALUATED · is_official_result = True.</b> Kết quả trên tệp Gold Standard đã được xác nhận ({eval_filename}). "
+        f"<b>FINAL_EVALUATED · is_official_result = True.</b> Kết quả trên tệp Gold Standard đã được xác nhận ({safe_fn}). "
         "Lưu ý: tệp tải lên qua UI không tự xác minh quy trình gán nhãn độc lập bên ngoài.",
         type="success",
     )
@@ -241,15 +245,21 @@ else:
         type="info",
     )
 
-# Thanh phạm vi (Rạp + Mô hình thực tế + Phạm vi)
+# Thanh phạm vi (Nguồn dữ liệu + Phạm vi rạp + Mô hình thực tế)
 with st.container(border=True):
     sc1, sc2, sc3 = st.columns([1.4, 1, 1])
     with sc1:
-        selected_cinema = st.selectbox(
-            "Phạm vi rạp chiếu phim",
-            options=["CGV Landmark 81 (CN01)", "CGV Vincom Đồng Khởi (CN02)", "CGV Pearl Plaza (CN03)"],
-            index=0,
-            key="nlp_cinema_scope",
+        if eval_filename:
+            scope_display = "Chưa xác minh (schema 6 cột không có cinema_key)"
+            src_display = f"Tệp tải lên: {_html.escape(eval_filename)}"
+        else:
+            scope_display = "Chưa tải dữ liệu (phạm vi nghiên cứu ghi nhận: CN01)"
+            src_display = "Chưa có tệp trong phiên"
+        st.markdown(
+            f"<div style='padding-top:6px;'><span style='font-size:12px; color:#64748B;'>Phạm vi rạp &amp; Nguồn dữ liệu</span><br>"
+            f"<b style='color:#0F172A;'>{scope_display}</b><br>"
+            f"<span style='font-size:12px; color:#475569;'>{src_display}</span></div>",
+            unsafe_allow_html=True,
         )
     with sc2:
         uts_text = "underthesea đang bật" if is_underthesea_active() else "fallback từ điển"
@@ -261,11 +271,11 @@ with st.container(border=True):
     with sc3:
         st.markdown(
             "<div style='padding-top:6px;'><span style='font-size:12px; color:#64748B;'>Phạm vi đánh giá</span><br>"
-            "<b style='color:#0F172A;'>NLP chỉ văn bản (Text-only)</b></div>",
+            "<b style='color:#0F172A;'>NLP chỉ văn bản (Text-only)</b><br>"
+            "<span style='font-size:12px; color:#475569;'>CN01 ghi nhận · CN02/CN03: NO DATA</span></div>",
             unsafe_allow_html=True,
         )
 
-is_cn01 = "CN01" in selected_cinema
 has_metrics = bool(eval_result and "sentiment" in eval_result and "topics" in eval_result)
 
 # ---------------------------------------------------------------------------
@@ -290,22 +300,15 @@ tab_overview, tab_sentiment, tab_topics, tab_errors, tab_upload, tab_method = st
 )
 
 def _render_no_eval_empty_state() -> None:
-    if not is_cn01:
-        empty_state(
-            f"{selected_cinema}: CHƯA CÓ DỮ LIỆU ĐÁNH GIÁ (NO DATA). "
-            "Hiện tại bộ nhãn tham chiếu đánh giá NLP chỉ bao phủ nguồn CN01; không suy rộng sang rạp khác.",
-            icon="📭",
-        )
-    else:
-        empty_state(
-            "Chưa có kết quả đánh giá hợp lệ trong phiên làm việc. "
-            "Vui lòng mở tab 'Dữ liệu & đánh giá', tải lên tệp CSV gán nhãn (ví dụ ANN_01) và nhấn 'Chạy đánh giá NLP'.",
-            icon="🧪",
-        )
+    empty_state(
+        "Chưa có kết quả đánh giá hợp lệ trong phiên làm việc. "
+        "Vui lòng mở tab 'Dữ liệu & đánh giá', tải lên tệp CSV gán nhãn (ví dụ ANN_01) và nhấn 'Chạy đánh giá NLP'.",
+        icon="🧪",
+    )
 
 # ---- TAB 1: TỔNG QUAN ----
 with tab_overview:
-    if not is_cn01 or not has_metrics:
+    if not has_metrics:
         _render_no_eval_empty_state()
     else:
         assert eval_result is not None
@@ -392,7 +395,7 @@ with tab_overview:
 
 # ---- TAB 2: ĐÁNH GIÁ CẢM XÚC ----
 with tab_sentiment:
-    if not is_cn01 or not has_metrics:
+    if not has_metrics:
         _render_no_eval_empty_state()
     else:
         assert eval_result is not None
@@ -441,7 +444,7 @@ with tab_sentiment:
 
 # ---- TAB 3: PHÂN LOẠI CHỦ ĐỀ ----
 with tab_topics:
-    if not is_cn01 or not has_metrics:
+    if not has_metrics:
         _render_no_eval_empty_state()
     else:
         assert eval_result is not None
@@ -495,7 +498,7 @@ with tab_topics:
 
 # ---- TAB 4: PHÂN TÍCH LỖI (ROW-LEVEL EXPLORER) ----
 with tab_errors:
-    if not is_cn01 or not has_metrics:
+    if not has_metrics:
         _render_no_eval_empty_state()
     else:
         assert eval_result is not None
@@ -613,7 +616,8 @@ with tab_errors:
                 detail_rec = next((r for r in filtered_rows if r["review_id"] == selected_rid), None)
                 if detail_rec:
                     with st.expander(f"Chi tiết đánh giá: {detail_rec['review_id']}", expanded=True):
-                        st.markdown(f"> {detail_rec['review_text']}")
+                        st.caption("Nội dung đánh giá (hiển thị nguyên văn an toàn)")
+                        st.text(detail_rec["review_text"])
                         dc1, dc2, dc3 = st.columns(3)
                         with dc1:
                             st.caption("Nhãn tham chiếu (Human)")
@@ -624,9 +628,9 @@ with tab_errors:
                             st.markdown(badge(detail_rec["pred_sentiment"], level=lvl), unsafe_allow_html=True)
                         with dc3:
                             st.caption("Cờ heuristic quan sát")
-                            st.write(", ".join(detail_rec["heuristic_flags"]))
-                        st.markdown(f"**Chủ đề tham chiếu:** {', '.join(detail_rec['human_topics'])}")
-                        st.markdown(f"**Chủ đề dự đoán:** {', '.join(detail_rec['pred_topics'])}")
+                            st.text(", ".join(detail_rec["heuristic_flags"]))
+                        st.text(f"Chủ đề tham chiếu: {', '.join(detail_rec['human_topics'])}")
+                        st.text(f"Chủ đề dự đoán: {', '.join(detail_rec['pred_topics'])}")
                         st.caption(
                             "Lưu ý: Cờ heuristic chỉ là dấu hiệu quan sát, không phải nguyên nhân lỗi đã chứng minh. "
                             "Không thể chỉnh sửa nhãn tham chiếu tại giao diện này."
@@ -681,7 +685,7 @@ with tab_upload:
             with st.container(border=True):
                 panel_header("3. Kiểm tra dữ liệu đầu vào", f"Tệp: {uploaded_file.name}")
                 if not validation_res["ok"]:
-                    notice(f"<b>Tệp không hợp lệ:</b> {validation_res['error']}", type="danger")
+                    notice(f"<b>Tệp không hợp lệ:</b> {_html.escape(str(validation_res['error']))}", type="danger")
                 else:
                     rep = validation_res["report"]
                     df_prev: pd.DataFrame = validation_res["df"]

@@ -19,7 +19,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from app.ui.auth import clear_sensitive_session_state
-from app.ui.components import dataframe_to_safe_csv, sanitize_csv_cell
+from app.ui.components import badge, dataframe_to_safe_csv, sanitize_csv_cell
 from scripts.eval_reviews_nlp import (
     STATUS_PRELIMINARY,
     compute_row_level_predictions,
@@ -115,3 +115,44 @@ def test_manager_can_open_nlp_evaluation_and_render_results() -> None:
     assert not at.exception
     assert len(at.error) == 0
     assert len(at.tabs) == 6
+
+
+def test_safe_rendering_html_escaping_and_unverified_cinema_scope(tmp_path: Path) -> None:
+    # 1. badge() escapes HTML special characters
+    b_html = badge('<script>alert("xss")</script>', level="warning")
+    assert "<script>" not in b_html
+    assert "&lt;script&gt;" in b_html
+
+    # 2. Uploaded CSV with markup-like filename string and HTML/Markdown in review_text
+    xss_csv = tmp_path / "xss_test_cn02.csv"
+    xss_csv.write_text(
+        "review_id,review_text,human_sentiment,human_topics,annotator_id,annotation_status\n"
+        'R_XSS,"<script>alert(1)</script> **bold** # heading",NEGATIVE,Phòng chiếu & Âm thanh,ANN_01,DONE\n',
+        encoding="utf-8",
+    )
+    res = evaluate_ground_truth(csv_path=xss_csv)
+
+    mgr = {
+        "user_id": "u-mgr",
+        "username": "mgr_01",
+        "role": "MANAGER",
+        "cinema_key": None,
+        "login_time": datetime.now(),
+    }
+    at = AppTest.from_file("app/main.py", default_timeout=20)
+    at.session_state["logged_in"] = True
+    at.session_state["user"] = mgr
+    at.session_state["login_time"] = mgr["login_time"]
+    at.session_state["nlp_eval_result"] = res
+    at.session_state["nlp_eval_filename"] = "<img src=x onerror=alert(1)>_cn02.csv"
+    at.session_state["nlp_eval_timestamp"] = "2026-12-04 14:23:00"
+    at.run()
+    at.switch_page("pages/7_NLP_Model_Evaluation.py").run()
+    assert not at.exception
+
+    all_md = "\n".join(m.value for m in at.markdown)
+    assert "<img src=x onerror=alert(1)>" not in all_md
+    assert "&lt;img src=x onerror=alert(1)&gt;" in all_md
+    assert "Chưa xác minh (schema 6 cột không có cinema_key)" in all_md
+    assert "<script>alert(1)</script>" not in all_md
+    assert any("<script>alert(1)</script>" in t.value for t in at.text)
