@@ -183,3 +183,80 @@ def test_review_analytics_scientific_warning_and_role_isolation() -> None:
         assert "is_official_result = False" in all_md
         assert "chưa hoàn thành" not in all_md.lower()
         assert "chưa có human ground truth" not in all_md.lower()
+
+
+def test_nlp_overview_displays_real_annotator_id_not_na(tmp_path) -> None:
+    """E.1.2: Trang NLP Overview hiển thị đúng annotator_id thực tế thay vì N/A."""
+    custom_csv = tmp_path / "custom_ann.csv"
+    custom_csv.write_text(
+        "review_id,review_text,human_sentiment,human_topics,annotator_id,annotation_status\n"
+        'R_1,"Phòng chiếu sạch sẽ, âm thanh rất hay",POSITIVE,Phòng chiếu & Âm thanh,ANN_99,DONE\n',
+        encoding="utf-8",
+    )
+    res = evaluate_ground_truth(csv_path=custom_csv)
+    assert res["quality_report"]["annotator_ids"] == ["ANN_99"]
+
+    mgr = {
+        "user_id": "u-mgr",
+        "username": "mgr_01",
+        "role": "MANAGER",
+        "cinema_key": None,
+        "login_time": datetime.now(),
+    }
+    at = AppTest.from_file("app/main.py", default_timeout=20)
+    at.session_state["logged_in"] = True
+    at.session_state["user"] = mgr
+    at.session_state["login_time"] = mgr["login_time"]
+    at.session_state["nlp_eval_result"] = res
+    at.session_state["nlp_eval_filename"] = "custom_ann.csv"
+    at.session_state["nlp_eval_timestamp"] = "2026-12-04 15:00:00"
+    at.run()
+    at.switch_page("pages/7_NLP_Model_Evaluation.py").run()
+    assert not at.exception
+
+    all_md = "\n".join(m.value for m in at.markdown)
+    assert "ANN_99" in all_md
+    assert "Người gán nhãn: <strong>N/A</strong>" not in all_md
+
+
+def test_notice_banners_across_business_pages_have_no_raw_markdown() -> None:
+    """E.1.1: Không có chuỗi Markdown **...** hoặc `...` thô trong các lệnh gọi notice() của app/."""
+    import ast
+    from pathlib import Path
+
+    bad_calls: list[tuple[str, int]] = []
+    for p in Path("app").rglob("*.py"):
+        txt = p.read_text(encoding="utf-8")
+        tree = ast.parse(txt)
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "notice":
+                src = ast.get_source_segment(txt, node) or ""
+                if "**" in src or "`" in src:
+                    bad_calls.append((str(p), node.lineno))
+    assert bad_calls == [], f"Phát hiện Markdown thô trong notice(): {bad_calls}"
+
+    # Kiểm tra runtime render trên các trang đại diện (KPI, RFM, DSS, What-If)
+    mgr = {
+        "user_id": "u-mgr",
+        "username": "mgr_01",
+        "role": "MANAGER",
+        "cinema_key": None,
+        "login_time": datetime.now(),
+    }
+    for page in [
+        "pages/1_KPI_Dashboard.py",
+        "pages/2_RFM_Segmentation.py",
+        "pages/5_DSS_Dashboard.py",
+        "pages/6_What_If_Analysis.py",
+    ]:
+        at = AppTest.from_file("app/main.py", default_timeout=20)
+        at.session_state["logged_in"] = True
+        at.session_state["user"] = mgr
+        at.session_state["login_time"] = mgr["login_time"]
+        at.run()
+        at.switch_page(page).run()
+        assert not at.exception, f"Lỗi khi mở {page}: {at.exception}"
+        notice_mds = [m.value for m in at.markdown if 'class="notice-box' in m.value]
+        for nm in notice_mds:
+            assert "**" not in nm, f"Còn ký tự ** thô trong notice của {page}: {nm}"
+            assert "`" not in nm, f"Còn ký tự ` thô trong notice của {page}: {nm}"

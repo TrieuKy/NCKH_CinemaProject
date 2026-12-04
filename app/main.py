@@ -388,7 +388,11 @@ def render_home_page(user: dict[str, Any]) -> None:
         if db_ok:
             notice("✅ Đã kết nối PostgreSQL cinema_dw thành công.", type="success")
         else:
-            notice(f"⚠️ Chưa kết nối được PostgreSQL: {db_msg}. Một số trang sẽ hiển thị dữ liệu trống.", type="warning")
+            notice(
+                f"⚠️ Chưa kết nối được PostgreSQL: {_html.escape(str(db_msg))}. "
+                "Một số trang sẽ hiển thị dữ liệu trống.",
+                type="warning",
+            )
     except Exception:
         notice("⚠️ Không thể kiểm tra kết nối PostgreSQL.", type="warning")
 

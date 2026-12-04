@@ -15,6 +15,7 @@ Quy tắc nghiêm ngặt:
 
 from __future__ import annotations
 
+import html as _html
 import sys
 from datetime import date
 from pathlib import Path
@@ -180,15 +181,15 @@ section_header("Trạng Thái Dự Báo & Data Freshness", icon="🔍")
 
 obs_display = format_date(fc_meta["last_observed_date"]) if fc_meta["last_observed_date"] else "N/A (MISSING)"
 freshness_msg = (
-    f"• Ngày tham chiếu hiện tại: **{format_date(today_ref)}**\n"
-    f"• Ngày chạy mô hình (`trained_at`): **{format_date(fc_meta['trained_date']) if fc_meta['trained_date'] else 'N/A'}**\n"
-    f"• Ngày cuối dữ liệu quan sát: **{obs_display}** (`{fc_meta.get('source_status', 'UNKNOWN')}`)"
+    f"• Ngày tham chiếu hiện tại: <strong>{format_date(today_ref)}</strong><br>"
+    f"• Ngày chạy mô hình (<code>trained_at</code>): <strong>{format_date(fc_meta['trained_date']) if fc_meta['trained_date'] else 'N/A'}</strong><br>"
+    f"• Ngày cuối dữ liệu quan sát: <strong>{_html.escape(str(obs_display))}</strong> (<code>{_html.escape(str(fc_meta.get('source_status', 'UNKNOWN')))}</code>)"
 )
 
 if fc_status == "VALID":
     notice(
-        f"✅ **FORECAST HỢP LỆ** — Đủ {future_days_count}/14 ngày duy nhất trong horizon "
-        f"({format_date(today_ref)} → {format_date(fc_meta['horizon_end'])}) cho toàn bộ phạm vi rạp đã chọn.\n\n{freshness_msg}",
+        f"✅ <strong>FORECAST HỢP LỆ</strong> — Đủ {future_days_count}/14 ngày duy nhất trong horizon "
+        f"({format_date(today_ref)} → {format_date(fc_meta['horizon_end'])}) cho toàn bộ phạm vi rạp đã chọn.<br><br>{freshness_msg}",
         type="success",
     )
 elif fc_status == "SOURCE_UNVERIFIED":
@@ -198,59 +199,59 @@ elif fc_status == "SOURCE_UNVERIFIED":
             f"nằm sau ngày tham chiếu ({format_date(today_ref)}) — không có cơ sở lịch sử hợp lệ."
         )
     else:
-        reason_src = "thiếu ngày dữ liệu quan sát cuối (`last_observed_date = NULL`)."
+        reason_src = "thiếu ngày dữ liệu quan sát cuối (<code>last_observed_date = NULL</code>)."
     notice(
-        f"❌ **SOURCE UNVERIFIED — KHÔNG XÁC MINH ĐƯỢC DỮ LIỆU NGUỒN** — Dù có {fc_meta.get('horizon_unique_days_any', future_days_count)} ngày "
-        f"target trong horizon, {reason_src} **Fail-closed: không coi forecast là hợp lệ để vận hành.**\n\n{freshness_msg}",
+        f"❌ <strong>SOURCE UNVERIFIED — KHÔNG XÁC MINH ĐƯỢC DỮ LIỆU NGUỒN</strong> — Dù có {fc_meta.get('horizon_unique_days_any', future_days_count)} ngày "
+        f"target trong horizon, {reason_src} <strong>Fail-closed: không coi forecast là hợp lệ để vận hành.</strong><br><br>{freshness_msg}",
         type="danger",
     )
 elif fc_status == "STALE_SOURCE":
     notice(
-        f"⚠️ **STALE SOURCE — DỮ LIỆU NGUỒN QUÁ CŨ** — Dù có {fc_meta.get('horizon_unique_days_any', future_days_count)} ngày target tương lai, "
+        f"⚠️ <strong>STALE SOURCE — DỮ LIỆU NGUỒN QUÁ CŨ</strong> — Dù có {fc_meta.get('horizon_unique_days_any', future_days_count)} ngày target tương lai, "
         f"dữ liệu quan sát cuối cùng ({format_date(fc_meta['last_observed_date'])}) đã quá cũ "
-        f"({fc_meta['source_age_days']} ngày). **Không dùng làm khuyến nghị vận hành hiện hành.**\n\n{freshness_msg}",
+        f"({fc_meta['source_age_days']} ngày). <strong>Không dùng làm khuyến nghị vận hành hiện hành.</strong><br><br>{freshness_msg}",
         type="danger",
     )
 elif fc_status == "PARTIAL":
     notice(
-        f"⚠️ **FORECAST KHÔNG ĐẦY ĐỦ (PARTIAL)** — Độ phủ đồng bộ toàn phạm vi rạp: {future_days_count}/14 ngày "
+        f"⚠️ <strong>FORECAST KHÔNG ĐẦY ĐỦ (PARTIAL)</strong> — Độ phủ đồng bộ toàn phạm vi rạp: {future_days_count}/14 ngày "
         f"(có {fc_meta.get('horizon_unique_days_any', future_days_count)} ngày có dữ liệu cục bộ trong horizon 14 ngày). "
-        f"Xem chi tiết từng rạp bên dưới.\n\n{freshness_msg}",
+        f"Xem chi tiết từng rạp bên dưới.<br><br>{freshness_msg}",
         type="warning",
     )
 elif fc_status == "OUT_OF_HORIZON":
     notice(
-        f"⚠️ **OUT OF HORIZON — NGOÀI KHUNG DỰ BÁO 14 NGÀY** — Có dữ liệu future forecast (`is_test=False`) từ "
-        f"**{format_date(fc_meta['future_min_date']) if fc_meta['future_min_date'] else 'N/A'}** "
-        f"đến **{format_date(fc_meta['future_max_date']) if fc_meta['future_max_date'] else 'N/A'}**, "
+        f"⚠️ <strong>OUT OF HORIZON — NGOÀI KHUNG DỰ BÁO 14 NGÀY</strong> — Có dữ liệu future forecast (<code>is_test=False</code>) từ "
+        f"<strong>{format_date(fc_meta['future_min_date']) if fc_meta['future_min_date'] else 'N/A'}</strong> "
+        f"đến <strong>{format_date(fc_meta['future_max_date']) if fc_meta['future_max_date'] else 'N/A'}</strong>, "
         f"nhưng toàn bộ nằm ngoài horizon 14 ngày ({format_date(today_ref)} → {format_date(fc_meta['horizon_end'])}). "
-        f"**Không tham gia tính Operational Readiness.**\n\n{freshness_msg}",
+        f"<strong>Không tham gia tính Operational Readiness.</strong><br><br>{freshness_msg}",
         type="danger",
     )
 elif fc_status == "NO_VALID_HORIZON":
     notice(
-        f"❌ **NO VALID HORIZON — KHÔNG CÓ NGÀY HỢP LỆ TRONG HORIZON 14 NGÀY** — Dữ liệu future forecast (`is_test=False`) "
+        f"❌ <strong>NO VALID HORIZON — KHÔNG CÓ NGÀY HỢP LỆ TRONG HORIZON 14 NGÀY</strong> — Dữ liệu future forecast (<code>is_test=False</code>) "
         f"chỉ chứa bản ghi quá khứ (≤ {format_date(today_ref)}) và bản ghi ngoài horizon (> {format_date(fc_meta['horizon_end'])}), "
-        f"thiếu hoàn toàn các ngày trong horizon yêu cầu.\n\n{freshness_msg}",
+        f"thiếu hoàn toàn các ngày trong horizon yêu cầu.<br><br>{freshness_msg}",
         type="danger",
     )
 elif fc_status == "NO_FUTURE_FORECAST":
     notice(
-        f"❌ **FC-DATA-GAP — CHỈ CÓ TEST PREDICTIONS (`is_test=True`)** — Không có bản ghi future forecast (`is_test=False`).\n\n{freshness_msg}",
+        f"❌ <strong>FC-DATA-GAP — CHỈ CÓ TEST PREDICTIONS (<code>is_test=True</code>)</strong> — Không có bản ghi future forecast (<code>is_test=False</code>).<br><br>{freshness_msg}",
         type="danger",
     )
 elif fc_status == "EXPIRED":
     notice(
-        f"❌ **FC-DATA-GAP — FORECAST ĐÃ HẾT HẠN (EXPIRED / HISTORICAL)**\n\n"
-        f"Dữ liệu future forecast (`is_test=False`) có target_date từ "
-        f"**{format_date(fc_meta['future_min_date']) if fc_meta['future_min_date'] else 'N/A'}** "
-        f"đến **{format_date(fc_meta['future_max_date']) if fc_meta['future_max_date'] else 'N/A'}**. "
-        f"Tất cả các ngày này đã qua tại ngày tham chiếu {format_date(today_ref)}.\n\n{freshness_msg}",
+        f"❌ <strong>FC-DATA-GAP — FORECAST ĐÃ HẾT HẠN (EXPIRED / HISTORICAL)</strong><br><br>"
+        f"Dữ liệu future forecast (<code>is_test=False</code>) có <code>target_date</code> từ "
+        f"<strong>{format_date(fc_meta['future_min_date']) if fc_meta['future_min_date'] else 'N/A'}</strong> "
+        f"đến <strong>{format_date(fc_meta['future_max_date']) if fc_meta['future_max_date'] else 'N/A'}</strong>. "
+        f"Tất cả các ngày này đã qua tại ngày tham chiếu {format_date(today_ref)}.<br><br>{freshness_msg}",
         type="danger",
     )
 elif fc_status == "NO_DATA":
     notice(
-        "❌ **FC-DATA-GAP** — Không có dữ liệu trong bảng forecast_result. "
+        "❌ <strong>FC-DATA-GAP</strong> — Không có dữ liệu trong bảng <code>forecast_result</code>. "
         "Cần chạy lại pipeline forecast để có dự báo mới.",
         type="danger",
     )
@@ -296,8 +297,8 @@ with st.container(border=True):
     if not metrics_df.empty:
         st.dataframe(metrics_df, use_container_width=True, hide_index=True)
         notice(
-            "⚠️ Prediction intervals (yhat_lower, yhat_upper) là khoảng ước lượng heuristic "
-            "từ mô hình — **không phải khoảng tin cậy 95% đã được hiệu chuẩn thống kê**.",
+            "⚠️ Prediction intervals (<code>yhat_lower</code>, <code>yhat_upper</code>) là khoảng ước lượng heuristic "
+            "từ mô hình — <strong>không phải khoảng tin cậy 95% đã được hiệu chuẩn thống kê</strong>.",
             type="warning",
         )
     else:

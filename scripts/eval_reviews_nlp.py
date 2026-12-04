@@ -174,6 +174,7 @@ def inspect_annotation_file(csv_path: Path) -> Tuple[pd.DataFrame, Dict[str, Any
     n_invalid_format = 0
     invalid_rows: List[Dict[str, str]] = []
     valid_mask: List[bool] = []
+    valid_annotator_ids: set[str] = set()
 
     for _, row in df.iterrows():
         rid = row["review_id"]
@@ -242,6 +243,8 @@ def inspect_annotation_file(csv_path: Path) -> Tuple[pd.DataFrame, Dict[str, Any
 
         n_valid_done += 1
         valid_mask.append(True)
+        if ann_id:
+            valid_annotator_ids.add(ann_id)
 
     df["is_valid_done"] = valid_mask
     report = {
@@ -251,6 +254,7 @@ def inspect_annotation_file(csv_path: Path) -> Tuple[pd.DataFrame, Dict[str, Any
         "n_missing_labels": int(n_missing_labels),
         "n_invalid_format": int(n_invalid_format),
         "invalid_rows": invalid_rows,
+        "annotator_ids": sorted(valid_annotator_ids),
     }
     return df, report
 
@@ -428,6 +432,7 @@ def _empty_quality_report() -> Dict[str, Any]:
         "n_missing_labels": 0,
         "n_invalid_format": 0,
         "invalid_rows": [],
+        "annotator_ids": [],
     }
 
 

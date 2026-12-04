@@ -95,8 +95,8 @@ page_header(
 )
 
 notice(
-    "**Nguyên tắc khoa học & An toàn:** Kết quả mô phỏng là **Hypothetical Scenario** (tính toán số học có điều kiện), "
-    "**không phải dự báo chắc chắn** và **không phải quan hệ nhân quả**. "
+    "<strong>Nguyên tắc khoa học &amp; An toàn:</strong> Kết quả mô phỏng là <strong>Hypothetical Scenario</strong> (tính toán số học có điều kiện), "
+    "<strong>không phải dự báo chắc chắn</strong> và <strong>không phải quan hệ nhân quả</strong>. "
     "Hệ thống không ghi thay đổi xuống PostgreSQL và không sử dụng forecast đã hết hạn.",
     type="info",
 )
@@ -271,7 +271,7 @@ if scenario_choice.startswith("Scenario A"):
             key="whatif_name_a",
         )
     notice(
-        "**Giả định giữ nguyên lượng vé bán; chưa mô hình hóa phản ứng nhu cầu của khách hàng đối với thay đổi giá.**",
+        "<strong>Giả định giữ nguyên lượng vé bán; chưa mô hình hóa phản ứng nhu cầu của khách hàng đối với thay đổi giá.</strong>",
         type="warning",
     )
     current_result = simulate_ticket_price_change(
@@ -298,7 +298,7 @@ elif scenario_choice.startswith("Scenario B"):
             key="whatif_name_b",
         )
     notice(
-        "Kiểm soát sức chứa ở cấp tổng hợp (**AGGREGATE_CAPACITY_CHECK**): sử dụng tổng ghế quan sát được "
+        "Kiểm soát sức chứa ở cấp tổng hợp (<strong>AGGREGATE_CAPACITY_CHECK</strong>): sử dụng tổng ghế quan sát được "
         f"({format_decimal(baseline.available_showtime_capacity, 0) if baseline.available_showtime_capacity else 'N/A'} ghế). "
         "Chưa kiểm chứng khả thi vận hành theo từng suất chiếu (phim × phòng × giờ chiếu) và không tự giả định mở thêm suất.",
         type="info",
@@ -328,8 +328,8 @@ else:
             key="whatif_name_c",
         )
     notice(
-        "Mô hình kết hợp (Hybrid): Attach Rate dùng số giao dịch Raw, doanh thu F&B dùng Clean. "
-        "`spp_clean` là Spend Per Ticket Transaction, KHÔNG phải Spend Per Patron.",
+        "Mô hình kết hợp (Hybrid): Attach Rate dùng số giao dịch Raw, doanh thu F&amp;B dùng Clean. "
+        "<code>spp_clean</code> là Spend Per Ticket Transaction, KHÔNG phải Spend Per Patron.",
         type="info",
     )
     current_result = simulate_fnb_attach_rate(
@@ -624,7 +624,7 @@ saved_scenarios: list[ScenarioResult] = st.session_state.get("whatif_scenarios",
 
 if not saved_scenarios:
     notice(
-        "Chưa có kịch bản nào được lưu. Hãy cấu hình và bấm **💾 Lưu kịch bản để so sánh** "
+        "Chưa có kịch bản nào được lưu. Hãy cấu hình và bấm <strong>💾 Lưu kịch bản để so sánh</strong> "
         "(khuyến nghị lưu tối thiểu 3 kịch bản A, B, C).",
         type="info",
     )
@@ -695,7 +695,7 @@ else:
         )
 
         notice(
-            "**Quy tắc so sánh:** Các kịch bản trên được tính trên cùng một Baseline. "
+            "<strong>Quy tắc so sánh:</strong> Các kịch bản trên được tính trên cùng một Baseline. "
             "Không tự cộng dồn tác động của các kịch bản đơn biến như thể chúng độc lập về mặt kinh tế; "
             "không xếp hạng kịch bản 'tốt nhất' chỉ dựa trên doanh thu giả định.",
             type="warning",

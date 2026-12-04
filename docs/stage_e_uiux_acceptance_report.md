@@ -82,3 +82,41 @@ All screenshots were captured directly from the running Streamlit application at
 **RECOMMENDATION: ACCEPT (STAGE E — READY FOR FINAL SYSTEM ACCEPTANCE)**
 
 All 7 modules are functionally verified, scientifically accurate, secured with server-side `MANAGER`/`STAFF` access control, visually aligned with the Figma Make design across `1440px`/`1280px`/`1024px` viewports, and backed by passing regression tests and real Streamlit screenshots.
+
+---
+
+## 8. Task E.1 — Final UI/UX Defect Remediation & Visual Acceptance
+
+### 8.1 Defects Identified & Remediated
+
+| ID | Priority | Defect | Root Cause | Remediation |
+|---|---|---|---|---|
+| **E.1.1** | P2 | Literal Markdown (`**65 ngày**`, `**k=3**`, `` `active_days` ``, etc.) rendered inside HTML notice banners on KPI, RFM, Forecasting, Review Analytics, DSS, and What-If pages. | `notice()` in `app/ui/components.py` wraps content in `<div class="notice-box ...">` via `st.markdown(..., unsafe_allow_html=True)`; CommonMark does not parse Markdown inside raw HTML blocks. | Converted all `notice()` callers across `app/main.py` and `app/pages/1..6` to explicit safe HTML (`<strong>`, `<code>`, `<br>`) with `html.escape()` on all dynamic values, and added `.notice-box code/p/ul` CSS rules in `app/ui/theme.py`. |
+| **E.1.2** | P2 | NLP Overview displayed `Người gán nhãn: N/A` even when `annotator_id` was present in the evaluated CSV. | `inspect_annotation_file()` in `scripts/eval_reviews_nlp.py` did not populate `annotator_ids` in `quality_report`. | Updated `inspect_annotation_file()` to collect sorted distinct `annotator_id` values from valid `DONE` rows only (excluding `PENDING` and invalid rows), added `"annotator_ids": []` to `_empty_quality_report()`, and updated `7_NLP_Model_Evaluation.py` to read `annotator_ids` (with fallback to `adjudicator_ids` for Gold Standard). |
+| **E.1.3** | P1 | Prior STAFF screenshots only captured unauthenticated state. | Direct URL navigation in Streamlit resets WebSocket `session_state`. | Captured authenticated `STAFF` (`cinema_key=1`, `CN01`) on `4_Review_Analytics.py` (`16_staff_review_analytics_1440.png`) showing `STAFF - CN01` scope, `CN01` (210 reviews) only, no `CN02`/`CN03` leakage, and sidebar hiding all `MANAGER`-only modules. Direct URL `/NLP_Model_Evaluation` (`17_staff_access_denied_1440.png`) triggers fail-closed unauthenticated guard; server-side `check_permission(required_role="MANAGER", auto_stop=True)` denial for authenticated `STAFF` is verified by `AppTest` (`test_staff_denied_on_nlp_evaluation_page`). |
+| **E.1.4** | P2 | `14_nlp_overview_1280.png` and `15_nlp_overview_1024.png` previously showed the wrong tab; tab bar behavior at `1024px` needed verification. | Previous capture did not switch back to `Tổng quan` before resizing. | Re-captured actual `Tổng quan` tab at `1280×800` (`14_nlp_overview_1280.png`) and `1024×768` (`15_nlp_overview_1024.png`). At `1024px`, `docScrollW == winW == 1024` (zero page-level horizontal overflow); Streamlit's native horizontal tab scroller (`>`) keeps all 6 tabs reachable. |
+| **E.1.5** | P2 | Prior screenshots only captured top-of-page viewports. | Viewport-only screenshots omitted lower charts, tables, and methodology tabs. | Captured full-page screenshots (`captureBeyondViewport=True`) for all 7 modules and all 6 NLP tabs in artifact folder `screenshots/`. |
+
+### 8.2 Verified E.1 Screenshot Inventory (`screenshots/` in Conversation Artifact Directory)
+- `02_manager_home_1440.png` — `MANAGER` Home & Quick Access (`1440×900`)
+- `03_kpi_dashboard_full_1440.png` — KPI Dashboard full page (`1440×3587`)
+- `04_rfm_segmentation_full_1440.png` — RFM Segmentation full page (`1440×3043`)
+- `05_forecasting_full_1440.png` — Forecasting full page (`1440×3917`)
+- `06_review_analytics_full_1440.png` — Review Analytics full page (`1440×3546`)
+- `07_dss_dashboard_full_1440.png` — DSS Recommendations full page (`1440×3378`)
+- `08_what_if_full_1440.png` — What-If Analysis full page (`1440×2656`)
+- `09_nlp_upload_validation_1440.png` — NLP Upload & Validation (`ANN_01`, `1440×1953`)
+- `10_nlp_overview_1440.png` — NLP Overview (`ANN_01`, `1440×1595`)
+- `11_nlp_sentiment_cm_1440.png` — NLP Sentiment & Confusion Matrix (`1440×1427`)
+- `12_nlp_topics_1440.png` — NLP Topic Classification (`1440×1548`)
+- `13_nlp_error_explorer_1440.png` — NLP Error Explorer (`1440×2164`)
+- `13b_nlp_methodology_1440.png` — NLP Methodology (`1440×1509`)
+- `14_nlp_overview_1280.png` — NLP Overview at `1280×800`
+- `15_nlp_overview_1024.png` — NLP Overview at `1024×768`
+- `16_staff_review_analytics_1440.png` — Authenticated `STAFF` (`CN01`) on Review Analytics (`1440×3477`)
+- `17_staff_access_denied_1440.png` — Direct URL `/NLP_Model_Evaluation` fail-closed guard (`1440×900`)
+
+### 8.3 Scientific & Regression Integrity (Verified Post-E.1)
+- `ANN_01` (`data/review_annotation_ann01.csv`): `165/165` valid `DONE` reviews, `annotator_ids = ['ANN_01']`, Sentiment Accuracy `0.7091`, Macro-F1 `0.6239`, Weighted-F1 `0.7176`, Topic Micro-F1 `0.6228`, Macro-F1 `0.5471`, `48` sentiment errors, `PRELIMINARY_EVALUATION`, `is_official_result = False`.
+- New regression tests added in `tests/test_eval_reviews_nlp.py` and `tests/test_nlp_evaluation_ui.py` covering `annotator_ids` extraction, `ANN_01` metric preservation, custom annotator UI rendering, and AST + `AppTest` verification of zero raw Markdown in `notice()` banners.
+- **E.1 Acceptance Recommendation:** **PASS WITH LIMITATIONS** (all E.1 UI/metadata/screenshot defects resolved; remaining limitations are scientific — single-annotator `ANN_01` preliminary status without Gold Standard/Cohen's Kappa, `CN01`-only review coverage, and Streamlit's session-reset behavior on direct URL entry).

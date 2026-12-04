@@ -72,28 +72,28 @@ if last_txn_date or calc_date:
     ref_freshness = last_txn_date or calc_date
     age_days = (today - ref_freshness).days
     date_detail = (
-        f"• Ngày giao dịch hội viên cuối cùng: **{format_date(last_txn_date) if last_txn_date else 'N/A'}**\n"
-        f"• Ngày chạy mô hình (`calculated_at`): **{format_date(calc_date) if calc_date else 'N/A'}**"
+        f"• Ngày giao dịch hội viên cuối cùng: <strong>{format_date(last_txn_date) if last_txn_date else 'N/A'}</strong><br>"
+        f"• Ngày chạy mô hình (<code>calculated_at</code>): <strong>{format_date(calc_date) if calc_date else 'N/A'}</strong>"
     )
     if age_days > 30:
         notice(
-            f"⚠️ Dữ liệu giao dịch hội viên đã **{age_days} ngày** kể từ giao dịch cuối cùng.\n\n"
-            f"{date_detail}\n\n"
+            f"⚠️ Dữ liệu giao dịch hội viên đã <strong>{age_days} ngày</strong> kể từ giao dịch cuối cùng.<br><br>"
+            f"{date_detail}<br><br>"
             "Không dùng ngày chạy mô hình mới để coi dữ liệu giao dịch là mới.",
             type="warning",
         )
     else:
         notice(date_detail, type="info")
 else:
-    notice("📅 Không xác định được ngày nguồn RFM — không có dữ liệu trong rfm_result.", type="warning")
+    notice("📅 Không xác định được ngày nguồn RFM — không có dữ liệu trong <code>rfm_result</code>.", type="warning")
 
 # ---------------------------------------------------------------------------
 # CẢNH BÁO KHOA HỌC QUAN TRỌNG
 # ---------------------------------------------------------------------------
 notice(
-    "**Lưu ý khoa học:** Mô hình K-Means hiện tại chọn **k=3** theo Silhouette Score. "
+    "<strong>Lưu ý khoa học:</strong> Mô hình K-Means hiện tại chọn <strong>k=3</strong> theo Silhouette Score. "
     "Có 6 nhóm nghiệp vụ tham chiếu (VIP, Trung thành, Tiềm năng, Mới, Thụ động, Có nguy cơ rời bỏ) "
-    "nhưng đây là **thiết kế tham chiếu** — không phải kết quả mô hình. "
+    "nhưng đây là <strong>thiết kế tham chiếu</strong> — không phải kết quả mô hình. "
     "Dashboard hiển thị kết quả k=3 thực tế.",
     type="warning",
 )
@@ -254,7 +254,7 @@ with st.container(border=True):
 with st.container(border=True):
     panel_header("Thiết kế nhóm nghiệp vụ tham chiếu (6 nhóm)", "Tài liệu tham chiếu chiến lược — không phải kết quả mô hình K-Means")
     notice(
-        "⚠️ **Đây là thiết kế tham chiếu** — không phải kết quả mô hình K-Means hiện hành. "
+        "⚠️ <strong>Đây là thiết kế tham chiếu</strong> — không phải kết quả mô hình K-Means hiện hành. "
         "Mô hình thực tế chọn k=3 theo Silhouette. "
         "6 nhóm này chỉ dùng để tham chiếu chiến lược nghiệp vụ, không dùng để phân tích số liệu.",
         type="warning",

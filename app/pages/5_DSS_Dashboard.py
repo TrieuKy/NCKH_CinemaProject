@@ -16,6 +16,7 @@ Quy tắc an toàn:
 
 from __future__ import annotations
 
+import html as _html
 import sys
 import json
 from datetime import date
@@ -63,7 +64,7 @@ page_header(
 # CẢNH BÁO AN TOÀN DSS
 # ---------------------------------------------------------------------------
 notice(
-    "⚠️ **An toàn DSS:** Mọi Decision đều có `status=PROPOSED`. "
+    "⚠️ <strong>An toàn DSS:</strong> Mọi Decision đều có <code>status=PROPOSED</code>. "
     "Dashboard này chỉ đọc và hiển thị — không ghi dữ liệu, không gửi voucher, "
     "không thay đổi lịch chiếu hay nhân sự. "
     "Người dùng phải tự đánh giá và phê duyệt qua quy trình nội bộ.",
@@ -117,9 +118,11 @@ with st.container(border=True):
         run_dss_btn = st.button("🚀 Chạy DSS Engine", type="primary", key="run_dss", use_container_width=True)
 
 notice(
-    f"**Ngày tham chiếu DSS:** {format_date(dss_ref_date)} | **Chế độ:** {dss_mode} | **Rạp:** {dss_cinema_label}\n\n"
+    f"<strong>Ngày tham chiếu DSS:</strong> {format_date(dss_ref_date)} | "
+    f"<strong>Chế độ:</strong> {_html.escape(str(dss_mode))} | "
+    f"<strong>Rạp:</strong> {_html.escape(str(dss_cinema_label))}<br><br>"
     "⚠️ Ngày tham chiếu DSS KHÁC với bộ lọc ngày xem KPI/biểu đồ. "
-    "Không tự dùng ngày cuối bộ lọc KPI làm reference_date DSS.",
+    "Không tự dùng ngày cuối bộ lọc KPI làm <code>reference_date</code> DSS.",
     type="info",
 )
 
@@ -179,7 +182,7 @@ dss_error  = st.session_state.get("dss_error")
 if dss_error:
     st.error(f"❌ ERROR / UNAVAILABLE: {dss_error}")
     notice(
-        "Kiểm tra kết nối PostgreSQL và cấu hình `etl/db.py`. "
+        "Kiểm tra kết nối PostgreSQL và cấu hình <code>etl/db.py</code>. "
         "Không có dữ liệu giả nào được tạo ra.",
         type="warning",
     )

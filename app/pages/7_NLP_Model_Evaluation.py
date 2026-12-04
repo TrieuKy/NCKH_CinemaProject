@@ -318,7 +318,19 @@ with tab_overview:
         row_preds: list[dict[str, Any]] = eval_result.get("row_predictions", [])
         n_correct = sum(1 for r in row_preds if r.get("is_correct"))
         n_eval = len(row_preds) or int(eval_result.get("n_annotated", 0))
-        annotators = ", ".join(qr.get("annotator_ids", [])) or "N/A"
+        qr2 = eval_result.get("annotator2_quality_report") or {}
+        raw_ann_ids = (
+            list(qr.get("annotator_ids") or [])
+            + list(qr2.get("annotator_ids") or [])
+        )
+        if not raw_ann_ids:
+            raw_ann_ids = list(
+                eval_result.get("adjudicator_ids")
+                or qr.get("adjudicator_ids")
+                or []
+            )
+        dedup_ann_ids = list(dict.fromkeys(str(x) for x in raw_ann_ids if x))
+        annotators = ", ".join(dedup_ann_ids) if dedup_ann_ids else "N/A"
 
         summary_line(
             [

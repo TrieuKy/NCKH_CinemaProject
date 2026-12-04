@@ -68,8 +68,9 @@ page_header(
 min_dt, max_dt = load_data_date_range()
 if max_dt:
     notice(
-        f"📅 Dữ liệu giao dịch có trong hệ thống từ **{format_date(min_dt)}** đến **{format_date(max_dt)}**. "
-        f"Nếu chọn khoảng ngày ngoài phạm vi này sẽ không có dữ liệu.",
+        f"📅 Dữ liệu giao dịch có trong hệ thống từ <strong>{format_date(min_dt)}</strong> "
+        f"đến <strong>{format_date(max_dt)}</strong>. "
+        "Nếu chọn khoảng ngày ngoài phạm vi này sẽ không có dữ liệu.",
         type="info",
     )
 else:

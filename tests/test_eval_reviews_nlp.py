@@ -691,3 +691,59 @@ def test_evaluation_does_not_mutate_original_labels(tmp_path):
     res = evaluate_ground_truth(gold_standard_path=gold)
     assert res["status"] == STATUS_FINAL_EVALUATED
     assert gold.read_text(encoding="utf-8") == before
+
+
+def test_quality_report_extracts_valid_done_annotator_ids_only(tmp_path):
+    """annotator_ids chỉ lấy từ các dòng DONE hợp lệ, không lấy từ PENDING hoặc dòng lỗi."""
+    csv = tmp_path / "ann_custom.csv"
+    rows = [
+        {**VALID_ROW_ANN1, "review_id": "r1", "annotator_id": "ANN_CUSTOM"},
+        {
+            "review_id": "r2",
+            "review_text": "Chưa gán nhãn",
+            "human_sentiment": "",
+            "human_topics": "",
+            "annotator_id": "ANN_PENDING_ONLY",
+            "annotation_status": "PENDING",
+        },
+        {
+            "review_id": "r3",
+            "review_text": "Lỗi sentiment",
+            "human_sentiment": "INVALID_LABEL",
+            "human_topics": "Khác",
+            "annotator_id": "ANN_BAD_ROW",
+            "annotation_status": "DONE",
+        },
+    ]
+    _write_csv(csv, rows)
+
+    res = evaluate_ground_truth(csv_path=csv)
+    assert res["status"] == STATUS_INVALID_ANNOTATIONS
+    assert res["quality_report"]["annotator_ids"] == ["ANN_CUSTOM"]
+
+    # Khi chỉ có DONE hợp lệ + PENDING, trả về annotator_id thực tế
+    csv_ok = tmp_path / "ann_custom_ok.csv"
+    _write_csv(csv_ok, rows[:2])
+    res_ok = evaluate_ground_truth(csv_path=csv_ok)
+    assert res_ok["quality_report"]["annotator_ids"] == ["ANN_CUSTOM"]
+
+
+def test_real_ann01_dataset_preserves_metrics_and_annotator_id():
+    """Nếu có data/review_annotation_ann01.csv, xác nhận đúng 165/165, ANN_01 và các chỉ số cố định."""
+    ann01 = Path("data/review_annotation_ann01.csv")
+    if not ann01.exists():
+        pytest.skip("data/review_annotation_ann01.csv not present in workspace")
+
+    res = evaluate_ground_truth(csv_path=ann01)
+    assert res["status"] == "PRELIMINARY_EVALUATION"
+    assert res["is_official_result"] is False
+    assert res["n_annotated"] == 165
+    assert res["quality_report"]["n_valid_done"] == 165
+    assert res["quality_report"]["annotator_ids"] == ["ANN_01"]
+    assert round(res["sentiment"]["accuracy"], 4) == 0.7091
+    assert round(res["sentiment"]["macro_f1"], 4) == 0.6239
+    assert round(res["sentiment"]["weighted_f1"], 4) == 0.7176
+    assert round(res["topics"]["micro_f1"], 4) == 0.6228
+    assert round(res["topics"]["macro_f1"], 4) == 0.5471
+    n_errors = sum(1 for r in res["row_predictions"] if not r.get("is_correct"))
+    assert n_errors == 48

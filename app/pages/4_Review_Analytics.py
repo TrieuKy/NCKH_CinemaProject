@@ -115,7 +115,7 @@ if summary_df.attrs.get("db_error"):
 # ---------------------------------------------------------------------------
 section_header("Tổng Quan Theo Rạp", icon="🏢")
 notice(
-    "Dữ liệu review chỉ có tại **CN01 (CGV Landmark 81)**. "
+    "Dữ liệu review chỉ có tại <strong>CN01 (CGV Landmark 81)</strong>. "
     "CN02 và CN03 chưa có dữ liệu review — hiển thị NO DATA.",
     type="info",
 )
@@ -125,7 +125,7 @@ all_cinemas = {1: "CGV Landmark 81 (CN01)", 2: "CGV Vincom Đồng Khởi (CN02)
 # STAFF bị giới hạn rạp (fail-closed)
 if role == "STAFF":
     visible_cinemas = {scoped_cinema_key: all_cinemas[scoped_cinema_key]}
-    notice(f"🔒 STAFF: Chỉ xem dữ liệu rạp được phân công — {all_cinemas[scoped_cinema_key]}", type="info")
+    notice(f"🔒 STAFF: Chỉ xem dữ liệu rạp được phân công — {_html.escape(str(all_cinemas[scoped_cinema_key]))}", type="info")
 else:
     visible_cinemas = all_cinemas
 
@@ -315,8 +315,8 @@ else:
 # ---------------------------------------------------------------------------
 section_header("Operational Insights", icon="💡")
 notice(
-    "Insights bên dưới được sinh bởi `reviews/insights.py` từ kết quả NLP đã lưu. "
-    "Các trường `root_causes`, `quick_win`, `kpi_target` là **template tham chiếu**, "
+    "Insights bên dưới được sinh bởi <code>reviews/insights.py</code> từ kết quả NLP đã lưu. "
+    "Các trường <code>root_causes</code>, <code>quick_win</code>, <code>kpi_target</code> là <strong>template tham chiếu</strong>, "
     "không phải kết quả suy luận nguyên nhân của AI.",
     type="info",
 )
@@ -363,7 +363,7 @@ if role == "MANAGER":
             ] if c in nlp_df.columns]
             data_table(nlp_df[safe_cols], download_name="reviews_sample.csv", key="review_detail")
             notice(
-                f"⚠️ Bảng trên chỉ là **mẫu {sample_n}/{total_reviews_cinema:,} reviews mới nhất** (giới hạn 200 dòng) "
+                f"⚠️ Bảng trên chỉ là <strong>mẫu {sample_n}/{total_reviews_cinema:,} reviews mới nhất</strong> (giới hạn 200 dòng) "
                 "và ẩn các thông tin định danh cá nhân (PII).", type="info"
             )
         else:

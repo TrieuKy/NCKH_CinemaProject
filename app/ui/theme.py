@@ -323,6 +323,26 @@ html, body, .stApp {
     border-color: #FECACA;
     color: #991B1B;
 }
+.notice-box code {
+    background-color: rgba(15, 23, 42, 0.07);
+    padding: 1px 5px;
+    border-radius: 4px;
+    font-size: 0.88em;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+.notice-box p {
+    margin: 0 0 6px 0;
+}
+.notice-box p:last-child {
+    margin-bottom: 0;
+}
+.notice-box ul {
+    margin: 4px 0 6px 18px;
+    padding: 0;
+}
+.notice-box ul:last-child {
+    margin-bottom: 0;
+}
 
 /* Tiêu đề phân mục */
 .section-header-box {
