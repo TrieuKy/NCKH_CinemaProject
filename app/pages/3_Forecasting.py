@@ -30,7 +30,8 @@ if str(ROOT) not in sys.path:
 from app.ui.theme import setup_page, COLOR_PRIMARY, CHART_PALETTE
 from app.ui.auth import check_permission, get_current_user
 from app.ui.components import (
-    section_header, notice, empty_state, kpi_card, data_table
+    section_header, notice, empty_state, kpi_card, data_table,
+    page_header, panel_header,
 )
 from app.ui.charts import apply_chart_theme
 from app.ui.format import format_date, format_decimal
@@ -51,10 +52,12 @@ from app.main import render_sidebar_navigation  # type: ignore
 render_sidebar_navigation(user)
 
 # ---------------------------------------------------------------------------
-section_header(
-    "Dự Báo Nhu Cầu Vé",
-    subtitle="Kết quả forecast đã lưu — nguồn: forecast_result, model_metrics",
-    icon="📈",
+page_header(
+    module_name="Dự báo nhu cầu vé",
+    title="Dự báo nhu cầu vé",
+    subtitle="Khám phá nhu cầu vé cùng phạm vi dữ liệu và giới hạn hiệu lực của dự báo — nguồn: forecast_result, model_metrics.",
+    eyebrow="CINEMA ANALYTICS / KHÔNG GIAN VẬN HÀNH",
+    user=user,
 )
 
 
@@ -129,13 +132,15 @@ def _plot_forecast(df: pd.DataFrame, label: str = "Forecast") -> None:
 # ---------------------------------------------------------------------------
 # BỘ LỌC RẠP
 # ---------------------------------------------------------------------------
-col_f1, _ = st.columns([2, 2])
-with col_f1:
-    cinema_opts = ["Tất cả cụm rạp"] + list(CINEMA_MAP.values())
-    cinema_sel = st.selectbox("Cụm rạp:", cinema_opts, key="fc_cinema")
-    fc_cinema_key = None
-    if cinema_sel != "Tất cả cụm rạp":
-        fc_cinema_key = next((k for k, v in CINEMA_MAP.items() if v == cinema_sel), None)
+with st.container(border=True):
+    panel_header("Bộ lọc phạm vi", "Chọn cụm rạp để kiểm tra độ phủ và hiệu lực dự báo")
+    col_f1, _ = st.columns([2, 2])
+    with col_f1:
+        cinema_opts = ["Tất cả cụm rạp"] + list(CINEMA_MAP.values())
+        cinema_sel = st.selectbox("Cụm rạp:", cinema_opts, key="fc_cinema")
+        fc_cinema_key = None
+        if cinema_sel != "Tất cả cụm rạp":
+            fc_cinema_key = next((k for k, v in CINEMA_MAP.items() if v == cinema_sel), None)
 
 # ---------------------------------------------------------------------------
 # LOAD DỮ LIỆU
@@ -252,50 +257,51 @@ elif fc_status == "NO_DATA":
 
 col_s1, col_s2, col_s3, col_s4 = st.columns(4)
 with col_s1:
-    kpi_card(title="Trạng thái Forecast", value=fc_status)
+    kpi_card(title="Trạng thái Forecast", value=fc_status, icon="⌁")
 with col_s2:
-    kpi_card(title="Ngày target cuối (prod)", value=format_date(fc_meta["future_max_date"]) if fc_meta["future_max_date"] else "N/A")
+    kpi_card(title="Ngày target cuối (prod)", value=format_date(fc_meta["future_max_date"]) if fc_meta["future_max_date"] else "N/A", icon="📅")
 with col_s3:
-    kpi_card(title="Ngày đủ độ phủ horizon", value=future_days_count, unit="ngày")
+    kpi_card(title="Ngày đủ độ phủ horizon", value=future_days_count, unit="ngày", icon="🎯")
 with col_s4:
-    kpi_card(title="Dữ liệu quan sát cuối", value=obs_display)
+    kpi_card(title="Dữ liệu quan sát cuối", value=obs_display, icon="🕒")
 
 # Bảng độ phủ horizon theo từng rạp
 cov_map = fc_meta.get("cinema_coverage") or {}
 if cov_map:
-    cov_rows = []
-    for ck, info in cov_map.items():
-        miss_list = info.get("missing_dates", [])
-        if not miss_list:
-            miss_str = "Không thiếu"
-        elif len(miss_list) > 5:
-            miss_str = f"{format_date(miss_list[0])} .. {format_date(miss_list[-1])} ({len(miss_list)} ngày)"
-        else:
-            miss_str = ", ".join(format_date(d) for d in miss_list)
-        cov_rows.append({
-            "Cụm rạp": info["cinema_name"],
-            "Ngày hợp lệ": f"{info['valid_days']}/{info['expected_days']}",
-            "Số ngày thiếu": info["missing_days"],
-            "Ngày thiếu trong horizon": miss_str,
-            "Trạng thái": "✅ Đủ" if info["is_complete"] else "⚠️ Thiếu",
-        })
-    st.caption("Độ phủ horizon 14 ngày theo từng cụm rạp:")
-    st.dataframe(pd.DataFrame(cov_rows), use_container_width=True, hide_index=True)
+    with st.container(border=True):
+        panel_header("Độ phủ horizon 14 ngày theo từng cụm rạp", "Kiểm tra tính đồng bộ dự báo giữa các chi nhánh")
+        cov_rows = []
+        for ck, info in cov_map.items():
+            miss_list = info.get("missing_dates", [])
+            if not miss_list:
+                miss_str = "Không thiếu"
+            elif len(miss_list) > 5:
+                miss_str = f"{format_date(miss_list[0])} .. {format_date(miss_list[-1])} ({len(miss_list)} ngày)"
+            else:
+                miss_str = ", ".join(format_date(d) for d in miss_list)
+            cov_rows.append({
+                "Cụm rạp": info["cinema_name"],
+                "Ngày hợp lệ": f"{info['valid_days']}/{info['expected_days']}",
+                "Số ngày thiếu": info["missing_days"],
+                "Ngày thiếu trong horizon": miss_str,
+                "Trạng thái": "✅ Đủ" if info["is_complete"] else "⚠️ Thiếu",
+            })
+        st.dataframe(pd.DataFrame(cov_rows), use_container_width=True, hide_index=True)
 
 # ---------------------------------------------------------------------------
 # MODEL METRICS
 # ---------------------------------------------------------------------------
-section_header("Hiệu Năng Mô Hình Forecast", icon="📊")
-if not metrics_df.empty:
-    st.caption("Nguồn: model_metrics — kết quả đánh giá trên dữ liệu kiểm định đã lưu.")
-    st.dataframe(metrics_df, use_container_width=True)
-    notice(
-        "⚠️ Prediction intervals (yhat_lower, yhat_upper) là khoảng ước lượng heuristic "
-        "từ mô hình — **không phải khoảng tin cậy 95% đã được hiệu chuẩn thống kê**.",
-        type="warning",
-    )
-else:
-    empty_state("Không có model metrics. Chạy pipeline forecast để lưu kết quả đánh giá.")
+with st.container(border=True):
+    panel_header("Hiệu năng mô hình Forecast", "Nguồn: model_metrics — kết quả đánh giá trên dữ liệu kiểm định đã lưu")
+    if not metrics_df.empty:
+        st.dataframe(metrics_df, use_container_width=True, hide_index=True)
+        notice(
+            "⚠️ Prediction intervals (yhat_lower, yhat_upper) là khoảng ước lượng heuristic "
+            "từ mô hình — **không phải khoảng tin cậy 95% đã được hiệu chuẩn thống kê**.",
+            type="warning",
+        )
+    else:
+        empty_state("Không có model metrics. Chạy pipeline forecast để lưu kết quả đánh giá.")
 
 # ---------------------------------------------------------------------------
 # KHU VỰC FORECAST HỢP LỆ (CHỈ is_test=False TRONG HORIZON 14 NGÀY)
