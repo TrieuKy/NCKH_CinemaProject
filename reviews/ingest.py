@@ -221,7 +221,12 @@ def save_raw_reviews(
                 continue
 
             rating     = parse_rating(r.get("rating"))
-            text_val   = (r.get("review_text") or "").strip() or None
+            raw_txt    = r.get("review_text")
+            if raw_txt is None or (isinstance(raw_txt, float) and raw_txt != raw_txt):
+                text_val = None
+            else:
+                cleaned_txt = str(raw_txt).strip()
+                text_val = None if cleaned_txt.lower() in {"", "nan", "none", "null", "na", "n/a"} else cleaned_txt
             has_data   = (rating is not None) or (text_val is not None)
 
             # Bỏ nếu thiếu cả sao lẫn chữ

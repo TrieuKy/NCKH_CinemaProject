@@ -1133,11 +1133,18 @@ def load_review_sync_status(cinema_key: Optional[int] = None) -> pd.DataFrame:
                     SELECT MAX(l.imported_at)
                     FROM cinema_dw.review_import_log l
                     WHERE l.cinema_key = c.cinema_key
+                      AND l.message LIKE 'OK:%'
                 ) AS last_sync_at,
+                (
+                    SELECT MAX(la.imported_at)
+                    FROM cinema_dw.review_import_log la
+                    WHERE la.cinema_key = c.cinema_key
+                ) AS last_attempt_at,
                 (
                     SELECT l2.rows_new
                     FROM cinema_dw.review_import_log l2
                     WHERE l2.cinema_key = c.cinema_key
+                      AND l2.message LIKE 'OK:%'
                     ORDER BY l2.imported_at DESC, l2.import_id DESC
                     LIMIT 1
                 ) AS last_rows_new,
@@ -1145,6 +1152,7 @@ def load_review_sync_status(cinema_key: Optional[int] = None) -> pd.DataFrame:
                     SELECT l3.rows_dup
                     FROM cinema_dw.review_import_log l3
                     WHERE l3.cinema_key = c.cinema_key
+                      AND l3.message LIKE 'OK:%'
                     ORDER BY l3.imported_at DESC, l3.import_id DESC
                     LIMIT 1
                 ) AS last_rows_dup,
@@ -1152,6 +1160,7 @@ def load_review_sync_status(cinema_key: Optional[int] = None) -> pd.DataFrame:
                     SELECT l4.rows_skipped
                     FROM cinema_dw.review_import_log l4
                     WHERE l4.cinema_key = c.cinema_key
+                      AND l4.message LIKE 'OK:%'
                     ORDER BY l4.imported_at DESC, l4.import_id DESC
                     LIMIT 1
                 ) AS last_rows_skipped

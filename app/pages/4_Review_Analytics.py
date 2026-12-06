@@ -52,8 +52,11 @@ from reviews.insights import analyze_topic_breakdown, generate_operational_insig
 from reviews.sync import (
     DEFAULT_SYNC_LIMIT,
     MAX_UI_SYNC_LIMIT,
+    MISSING_REVIEW_TEXT_FALLBACK,
+    build_safe_review_source_link,
     check_sync_readiness,
     filter_reviews_df,
+    normalize_review_text,
     sync_cinema_reviews,
 )
 
@@ -210,15 +213,22 @@ if role == "MANAGER":
                         confirmed=confirm_sync,
                         user_role=role,
                     )
-                if res["status"] == "OK":
+                if res["status"] in ("OK", "PARTIAL"):
                     load_review_summary.clear()
                     load_review_nlp_detail.clear()
                     load_topic_distribution.clear()
                     load_review_insights_data.clear()
                     load_reviews_hub_data.clear()
                     load_review_sync_status.clear()
+                if res["status"] == "OK":
                     st.success(
                         f"✅ {res['message']} | Lấy về: {res['rows_fetched']} | "
+                        f"Mới: {res['rows_new']} | Trùng: {res['rows_dup']} | "
+                        f"Bỏ qua: {res['rows_skipped']} | Đã phân tích NLP: {res['nlp_processed']}"
+                    )
+                elif res["status"] == "PARTIAL":
+                    st.warning(
+                        f"⚠️ {res['message']} | Lấy về: {res['rows_fetched']} | "
                         f"Mới: {res['rows_new']} | Trùng: {res['rows_dup']} | "
                         f"Bỏ qua: {res['rows_skipped']} | Đã phân tích NLP: {res['nlp_processed']}"
                     )
@@ -389,9 +399,16 @@ with tab_raw:
             sent_lvl = SENT_BADGE_LEVEL.get(sent_raw, "secondary")
             proc_txt = "Đã phân tích" if bool(row.get("is_processed")) else "Chờ xử lý"
             topics_txt = str(row.get("topics_str") or "Khác")
-            raw_text = str(row.get("review_text") or "").strip()
-            display_text = _html.escape(raw_text) if raw_text else "<em>(Khách hàng chỉ chấm sao, không viết nhận xét)</em>"
-            maps_url = row.get("maps_url")
+            raw_text = normalize_review_text(row.get("review_text"))
+            display_text = (
+                _html.escape(raw_text)
+                if raw_text
+                else f"<em>{MISSING_REVIEW_TEXT_FALLBACK}</em>"
+            )
+            source_link = build_safe_review_source_link(
+                review_url=row.get("review_url"),
+                cinema_maps_url=row.get("maps_url"),
+            )
 
             with st.container(border=True):
                 top_l, top_r = st.columns([3, 1])
@@ -403,8 +420,9 @@ with tab_raw:
                         unsafe_allow_html=True,
                     )
                 with top_r:
-                    if maps_url and str(maps_url).startswith("http"):
-                        st.markdown(f"[Mở trên Google Maps ↗]({maps_url})")
+                    if source_link:
+                        link_label, safe_url = source_link
+                        st.markdown(f"[{link_label}]({safe_url})")
 
                 st.markdown(
                     f'<div style="margin:6px 0 8px 0; color:#1E293B; line-height:1.55;">{display_text}</div>',
@@ -417,7 +435,10 @@ with tab_raw:
                 "cinema_name", "published_date", "rating", "review_text",
                 "sentiment_final", "topics_str", "is_processed",
             ] if c in filtered_df.columns]
-            data_table(filtered_df[export_cols], download_name="danh_gia_google_maps.csv", key="rev_raw_export", max_rows=200)
+            export_df = filtered_df[export_cols].copy()
+            if "review_text" in export_df.columns:
+                export_df["review_text"] = export_df["review_text"].apply(normalize_review_text)
+            data_table(export_df, download_name="danh_gia_google_maps.csv", key="rev_raw_export", max_rows=200)
 
 # ===========================================================================
 # TAB 2 — TỔNG HỢP Ý KIẾN
@@ -551,10 +572,10 @@ with tab_summary:
                         st.markdown(f"• **{pr['topic']}**: {int(pr['positive_count'])} lượt khen (trên {int(pr['n'])} lượt nhắc).")
                 pos_samples = hub_df[
                     (hub_df["sentiment_final"].astype(str).str.upper() == "POSITIVE")
-                    & (hub_df["review_text"].fillna("").str.len() > 15)
+                    & (hub_df["review_text"].apply(normalize_review_text).str.len() > 15)
                 ].head(2)
                 for _, sr in pos_samples.iterrows():
-                    st.caption(f"💬 \"{str(sr['review_text'])[:160]}...\" ({format_date(sr['published_date'])})")
+                    st.caption(f"💬 \"{normalize_review_text(sr['review_text'])[:160]}...\" ({format_date(sr['published_date'])})")
             else:
                 st.caption("Chưa có đủ phản hồi tích cực có nội dung chữ.")
 
@@ -571,10 +592,10 @@ with tab_summary:
                         )
                 neg_samples = hub_df[
                     (hub_df["sentiment_final"].astype(str).str.upper() == "NEGATIVE")
-                    & (hub_df["review_text"].fillna("").str.len() > 15)
+                    & (hub_df["review_text"].apply(normalize_review_text).str.len() > 15)
                 ].head(2)
                 for _, sr in neg_samples.iterrows():
-                    st.caption(f"💬 \"{str(sr['review_text'])[:160]}...\" ({format_date(sr['published_date'])})")
+                    st.caption(f"💬 \"{normalize_review_text(sr['review_text'])[:160]}...\" ({format_date(sr['published_date'])})")
             else:
                 st.caption("Chưa ghi nhận phàn nàn nổi bật.")
 
@@ -631,12 +652,12 @@ with tab_actions:
                         rel_reviews = hub_df[
                             (hub_df["topics_str"].fillna("").str.contains(topic, regex=False))
                             & (hub_df["sentiment_final"].astype(str).str.upper() == "NEGATIVE")
-                            & (hub_df["review_text"].fillna("").str.len() > 10)
+                            & (hub_df["review_text"].apply(normalize_review_text).str.len() > 10)
                         ].head(2)
                         if not rel_reviews.empty:
                             with st.expander(f"Xem đánh giá gốc minh họa ({len(rel_reviews)} mẫu)", expanded=False):
                                 for _, r_ex in rel_reviews.iterrows():
-                                    st.markdown(f"- *\"{str(r_ex['review_text'])[:220]}\"* ({format_date(r_ex['published_date'])})")
+                                    st.markdown(f"- *\"{normalize_review_text(r_ex['review_text'])[:220]}\"* ({format_date(r_ex['published_date'])})")
 
             st.markdown("### 🌟 NÊN DUY TRÌ")
             if not keep_list:
@@ -658,12 +679,12 @@ with tab_actions:
                         rel_pos = hub_df[
                             (hub_df["topics_str"].fillna("").str.contains(topic, regex=False))
                             & (hub_df["sentiment_final"].astype(str).str.upper() == "POSITIVE")
-                            & (hub_df["review_text"].fillna("").str.len() > 10)
+                            & (hub_df["review_text"].apply(normalize_review_text).str.len() > 10)
                         ].head(2)
                         if not rel_pos.empty:
                             with st.expander(f"Xem phản hồi khen ngợi ({len(rel_pos)} mẫu)", expanded=False):
                                 for _, r_ex in rel_pos.iterrows():
-                                    st.markdown(f"- *\"{str(r_ex['review_text'])[:220]}\"* ({format_date(r_ex['published_date'])})")
+                                    st.markdown(f"- *\"{normalize_review_text(r_ex['review_text'])[:220]}\"* ({format_date(r_ex['published_date'])})")
 
 # ---------------------------------------------------------------------------
 # THÔNG TIN KỸ THUẬT & KIỂM ĐỊNH KHOA HỌC (THU GỌN)

@@ -130,28 +130,39 @@ def test_sync_cinema_reviews_success_and_error_redaction(monkeypatch) -> None:
     }
 
     with (
-        patch("reviews.sync.get_cinema_crawl_config", return_value=cfg),
-        patch("reviews.sync.fetch_reviews_apify", return_value={
-            "rows": [{"review_id": "new_1", "rating": 5, "review_text": "Tốt", "published_date": "2026-10-01"}],
-            "run_id": "run_1",
+        patch("reviews.sync.get_cinema_crawl_config", autospec=True, return_value=cfg),
+        patch("reviews.sync.fetch_reviews_apify", autospec=True, return_value={
+            "status": "SUCCESS",
+            "cinema_key": 1,
+            "cinema_id": "CN01",
+            "actor_name": "compass/google-maps-reviews-scraper",
+            "reviews": [{"review_id": "new_1", "rating": 5, "review_text": "Tốt", "published_at": "2026-10-01"}],
+            "apify_run_id": "run_1",
             "dataset_id": "ds_1",
-        }),
-        patch("reviews.sync.ingest", return_value={"rows_new": 1, "rows_dup": 0, "rows_skipped": 0}),
-        patch("reviews.sync.process_unanalyzed", return_value=1),
+        }) as mock_fetch,
+        patch("reviews.sync.ingest", autospec=True, return_value={"import_id": 1, "rows_total": 1, "rows_new": 1, "rows_dup": 0, "rows_skipped": 0}) as mock_ingest,
+        patch("reviews.sync.process_unanalyzed", autospec=True, return_value=1),
     ):
         res = sync_cinema_reviews(mock_eng, cinema_key=1, limit=50, confirmed=True, user_role="MANAGER")
         assert res["status"] == "OK"
+        assert res["rows_fetched"] == 1
         assert res["rows_new"] == 1
         assert res["nlp_processed"] == 1
+        assert res["apify_run_id"] == "run_1"
+        assert res["dataset_id"] == "ds_1"
+        assert res["synced_at"] is not None
         assert "secret_apify_tok_12345" not in str(res)
+        mock_fetch.assert_called_once_with(cinema_config=cfg, max_reviews=50, apify_client=None)
+        mock_ingest.assert_called_once()
 
-    # Error path: token in exception must be redacted and prior data preserved
+    # Error path: token in exception must be redacted in BOTH return value and logs
     with (
-        patch("reviews.sync.get_cinema_crawl_config", return_value=cfg),
-        patch("reviews.sync.fetch_reviews_apify", side_effect=RuntimeError("Auth failed for secret_apify_tok_12345")),
+        patch("reviews.sync.get_cinema_crawl_config", autospec=True, return_value=cfg),
+        patch("reviews.sync.fetch_reviews_apify", autospec=True, side_effect=RuntimeError("Auth failed for secret_apify_tok_12345")),
     ):
         err_res = sync_cinema_reviews(mock_eng, cinema_key=1, limit=50, confirmed=True, user_role="MANAGER")
         assert err_res["status"] == "ERROR"
+        assert err_res["synced_at"] is None
         assert "secret_apify_tok_12345" not in err_res["message"]
         assert "***" in err_res["message"]
 
