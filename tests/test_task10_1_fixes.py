@@ -383,7 +383,7 @@ class TestStreamlitAppTestUI:
             # Change cinema filter without clicking Run Again
             at.selectbox(key="dss_cinema").select("CGV Landmark 81 (CN01)").run()
             assert "dss_decisions" not in at.session_state
-            assert any("OUTDATED RESULT" in w.value for w in at.warning)
+            assert any("Bộ lọc vừa thay đổi" in w.value for w in at.warning)
 
     def test_dss_db_error_shows_unavailable_without_raw_exception(self):
         from streamlit.testing.v1 import AppTest
@@ -401,7 +401,7 @@ class TestStreamlitAppTestUI:
             at.run()
         assert len(at.error) >= 1
         assert "secret" not in at.error[0].value
-        assert "UNAVAILABLE" in at.error[0].value
+        assert "Không thể tổng hợp đề xuất" in at.error[0].value
 
     def test_logout_clears_dss_session_state(self):
         from streamlit.testing.v1 import AppTest

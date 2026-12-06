@@ -198,8 +198,9 @@ def test_staff_blocked_from_manager_pages():
         "cinema_key": 1,
         "is_active": True,
     }
+    root = Path(__file__).resolve().parents[1]
     for page in ["app/pages/5_DSS_Dashboard.py", "app/pages/6_What_If_Analysis.py"]:
-        at = AppTest.from_file(page, default_timeout=30)
+        at = AppTest.from_file(str(root / page), default_timeout=30)
         at.session_state["logged_in"] = True
         at.session_state["user"] = staff_user
         at.session_state["login_time"] = datetime.now()

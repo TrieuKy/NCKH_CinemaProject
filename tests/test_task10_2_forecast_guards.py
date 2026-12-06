@@ -364,7 +364,7 @@ class TestForecastingAppTestUI:
         at = self._run_forecast_page(df, max_dt=today)
         assert not at.exception
         md_text = "\n".join(m.value for m in at.markdown)
-        assert "OUT OF HORIZON" in md_text
+        assert "Ngoài khung 14 ngày tới" in md_text
         assert "OUT_OF_HORIZON" in md_text
 
     def test_ui_missing_source_date(self):
@@ -373,7 +373,7 @@ class TestForecastingAppTestUI:
         at = self._run_forecast_page(df, max_dt=None)
         assert not at.exception
         md_text = "\n".join(m.value for m in at.markdown)
-        assert "SOURCE UNVERIFIED" in md_text
+        assert "Chưa xác minh dữ liệu nguồn" in md_text
         assert "SOURCE_UNVERIFIED" in md_text
 
     def test_ui_partial_all_cinemas_incomplete(self):
@@ -390,7 +390,7 @@ class TestForecastingAppTestUI:
         at = self._run_forecast_page(pd.DataFrame(), max_dt=None)
         assert not at.exception
         md_text = "\n".join(m.value for m in at.markdown)
-        assert "FC-DATA-GAP" in md_text
+        assert "Chưa có dữ liệu" in md_text
         assert "NO_DATA" in md_text
 
     def test_ui_db_error_state(self):
@@ -398,4 +398,4 @@ class TestForecastingAppTestUI:
         err_df.attrs["db_error"] = True
         at = self._run_forecast_page(err_df, max_dt=None)
         assert not at.exception
-        assert any("ERROR / UNAVAILABLE" in m.value for m in at.error)
+        assert any("Không thể tải dữ liệu dự báo" in m.value for m in at.error)

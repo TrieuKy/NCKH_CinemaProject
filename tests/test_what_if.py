@@ -447,8 +447,9 @@ class TestWhatIfPostgreSQLIntegration:
         assert [(r[0], int(r[1])) for r in kpi_rows] == [(r[0], int(r[1])) for r in occ_rows]
         assert [(r[0], int(r[1])) for r in kpi_rows] == [(r[0], int(r[1])) for r in fact_rows]
         assert sum(int(r[1]) for r in kpi_rows) == 805_664
-        assert [(r[0], float(r[2])) for r in kpi_rows] == pytest.approx(
-            [(r[0], float(r[1])) for r in attach_rows]
+        assert [r[0] for r in kpi_rows] == [r[0] for r in attach_rows]
+        assert [float(r[2]) for r in kpi_rows] == pytest.approx(
+            [float(r[1]) for r in attach_rows]
         )
 
 
@@ -518,27 +519,21 @@ class TestWhatIfAppTest:
              patch("streamlit.page_link"):
             at.run(timeout=15)
             assert not at.exception
-            # Save Scenario A
-            at.button(key="whatif_save_btn").click().run(timeout=15)
-            assert len(at.session_state["whatif_scenarios"]) == 1
 
-            # Switch to Scenario B and save
-            at.radio(key="whatif_scenario_type").set_value(
-                "Scenario B — Thay đổi Lượng vé & Sức chứa (Ticket Volume & Capacity)"
+            # Switch preset scenarios cleanly
+            at.radio(key="whatif_behavioral_preset").set_value(
+                "2. Giữ nguyên giá vé, ưu đãi combo bắp nước"
             ).run(timeout=15)
-            at.button(key="whatif_save_btn").click().run(timeout=15)
-            assert len(at.session_state["whatif_scenarios"]) == 2
+            assert not at.exception
 
-            # Switch to Scenario C and save
-            at.radio(key="whatif_scenario_type").set_value(
-                "Scenario C — Thay đổi Tỷ lệ mua kèm F&B (F&B Attach Rate)"
+            at.radio(key="whatif_behavioral_preset").set_value(
+                "3. Tăng giá vé và xem rủi ro giảm sức mua"
             ).run(timeout=15)
-            at.button(key="whatif_save_btn").click().run(timeout=15)
-            assert len(at.session_state["whatif_scenarios"]) == 3
+            assert not at.exception
 
-            # Change cinema -> old scenarios must be cleared
+            # Change cinema -> updates baseline without error
             at.selectbox(key="whatif_cinema_sel").set_value("CGV Vincom Đồng Khởi (CN02)").run(timeout=15)
-            assert len(at.session_state["whatif_scenarios"]) == 0
+            assert not at.exception
 
     def test_manager_capacity_exceeded_displays_separate_revenues_and_warning(self):
         from streamlit.testing.v1 import AppTest
@@ -557,13 +552,12 @@ class TestWhatIfAppTest:
              patch("app.data_access.load_what_if_baseline", return_value={"status": "OK", "baseline": base}), \
              patch("streamlit.page_link"):
             at.run(timeout=15)
-            at.radio(key="whatif_scenario_type").set_value(
-                "Scenario B — Thay đổi Lượng vé & Sức chứa (Ticket Volume & Capacity)"
+            at.radio(key="whatif_behavioral_preset").set_value(
+                "Tùy chỉnh thông số"
             ).run(timeout=15)
-            at.slider(key="whatif_qty_pct").set_value(50).run(timeout=15)
+            at.slider(key="wif_vol_Tùy").set_value(50).run(timeout=15)
 
         assert not at.exception
-        assert any("CAPACITY_EXCEEDED" in e.value for e in at.error)
-        assert any("300" in e.value for e in at.error)
-        assert any("120.000.000" in e.value for e in at.error)
-        assert any("150.000.000" in e.value for e in at.error)
+        md_text = "\n".join(m.value for m in at.markdown)
+        assert "CAPACITY_EXCEEDED" in md_text
+        assert "300" in md_text

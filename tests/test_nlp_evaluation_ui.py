@@ -87,7 +87,7 @@ def test_staff_denied_on_nlp_evaluation_page() -> None:
         "cinema_key": 1,
         "login_time": datetime.now(),
     }
-    at = AppTest.from_file("app/main.py", default_timeout=20)
+    at = AppTest.from_file(str(Path(__file__).resolve().parents[1] / "app/main.py"), default_timeout=20)
     at.session_state["logged_in"] = True
     at.session_state["user"] = staff
     at.session_state["login_time"] = staff["login_time"]
@@ -106,7 +106,7 @@ def test_manager_can_open_nlp_evaluation_and_render_results() -> None:
         "cinema_key": None,
         "login_time": datetime.now(),
     }
-    at = AppTest.from_file("app/main.py", default_timeout=20)
+    at = AppTest.from_file(str(Path(__file__).resolve().parents[1] / "app/main.py"), default_timeout=20)
     at.session_state["logged_in"] = True
     at.session_state["user"] = mgr
     at.session_state["login_time"] = mgr["login_time"]
@@ -139,7 +139,7 @@ def test_safe_rendering_html_escaping_and_unverified_cinema_scope(tmp_path: Path
         "cinema_key": None,
         "login_time": datetime.now(),
     }
-    at = AppTest.from_file("app/main.py", default_timeout=20)
+    at = AppTest.from_file(str(Path(__file__).resolve().parents[1] / "app/main.py"), default_timeout=20)
     at.session_state["logged_in"] = True
     at.session_state["user"] = mgr
     at.session_state["login_time"] = mgr["login_time"]
@@ -160,7 +160,7 @@ def test_safe_rendering_html_escaping_and_unverified_cinema_scope(tmp_path: Path
 
 def test_review_analytics_scientific_warning_and_role_isolation() -> None:
     for role, ckey in [("MANAGER", None), ("STAFF", 1)]:
-        at = AppTest.from_file("app/main.py", default_timeout=20)
+        at = AppTest.from_file(str(Path(__file__).resolve().parents[1] / "app/main.py"), default_timeout=20)
         at.session_state["logged_in"] = True
         at.session_state["user"] = {
             "user_id": f"u-{role}",
@@ -203,7 +203,7 @@ def test_nlp_overview_displays_real_annotator_id_not_na(tmp_path) -> None:
         "cinema_key": None,
         "login_time": datetime.now(),
     }
-    at = AppTest.from_file("app/main.py", default_timeout=20)
+    at = AppTest.from_file(str(Path(__file__).resolve().parents[1] / "app/main.py"), default_timeout=20)
     at.session_state["logged_in"] = True
     at.session_state["user"] = mgr
     at.session_state["login_time"] = mgr["login_time"]
@@ -249,7 +249,7 @@ def test_notice_banners_across_business_pages_have_no_raw_markdown() -> None:
         "pages/5_DSS_Dashboard.py",
         "pages/6_What_If_Analysis.py",
     ]:
-        at = AppTest.from_file("app/main.py", default_timeout=20)
+        at = AppTest.from_file(str(Path(__file__).resolve().parents[1] / "app/main.py"), default_timeout=20)
         at.session_state["logged_in"] = True
         at.session_state["user"] = mgr
         at.session_state["login_time"] = mgr["login_time"]
