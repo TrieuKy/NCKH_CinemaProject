@@ -368,7 +368,7 @@ def render_sidebar_navigation(user: dict[str, Any]) -> None:
 # =============================================================================
 
 def render_home_page(user: dict[str, Any]) -> None:
-    """Hiển thị trang tổng quan chính khi người dùng đã đăng nhập."""
+    """Hiển thị bảng điều khiển vận hành cho Quản lý hoặc không gian nhân viên."""
     role = user.get("role", "STAFF")
     username = user.get("username", "")
     cinema_key = user.get("cinema_key")
@@ -378,48 +378,12 @@ def render_home_page(user: dict[str, Any]) -> None:
     page_header(
         module_name="Trang chủ",
         title=f"Xin chào, {username}!",
-        subtitle=f"Vai trò: {role} | Phiên làm việc hợp lệ trong 8 giờ.",
+        subtitle="Bảng điều khiển vận hành hằng ngày của hệ thống rạp chiếu phim.",
         eyebrow="CINEMA ANALYTICS / KHÔNG GIAN VẬN HÀNH",
         user=user,
     )
 
-    # Trạng thái kết nối DB
-    try:
-        from app.data_access import check_db_connection
-        db_ok, db_msg = check_db_connection()
-        if db_ok:
-            notice("✅ Đã kết nối PostgreSQL cinema_dw thành công.", type="success")
-        else:
-            notice(
-                f"⚠️ Chưa kết nối được PostgreSQL: {_html.escape(str(db_msg))}. "
-                "Một số trang sẽ hiển thị dữ liệu trống.",
-                type="warning",
-            )
-    except Exception:
-        notice("⚠️ Không thể kiểm tra kết nối PostgreSQL.", type="warning")
-
-    # Các nút điều hướng nhanh theo vai trò
-    if role == "MANAGER":
-        notice(
-            "Chọn một chức năng bên dưới hoặc ở thanh bên trái để theo dõi tình hình kinh doanh, "
-            "phản hồi khách hàng và các đề xuất cải thiện cho cụm rạp.",
-            type="info",
-        )
-        st.markdown("#### Truy cập nhanh")
-        c1, c2, c3, c4, c5, c6 = st.columns(6)
-        with c1:
-            st.page_link("pages/1_KPI_Dashboard.py",    label="📊 Tổng quan kinh doanh")
-        with c2:
-            st.page_link("pages/2_RFM_Segmentation.py", label="👥 Nhóm khách hàng")
-        with c3:
-            st.page_link("pages/3_Forecasting.py",      label="📈 Dự báo lượng khách")
-        with c4:
-            st.page_link("pages/4_Review_Analytics.py", label="⭐ Phản hồi khách hàng")
-        with c5:
-            st.page_link("pages/5_DSS_Dashboard.py",    label="💡 Đề xuất cải thiện")
-        with c6:
-            st.page_link("pages/6_What_If_Analysis.py", label="🎛️ Mô phỏng kinh doanh")
-    else:
+    if role != "MANAGER":
         notice(
             "Bạn đang ở không gian làm việc dành cho nhân viên rạp. "
             "Chọn mục bên dưới để xem và theo dõi phản hồi khách hàng tại rạp được phân công.",
@@ -427,26 +391,106 @@ def render_home_page(user: dict[str, Any]) -> None:
         )
         st.markdown("#### Truy cập nhanh")
         st.page_link("pages/4_Review_Analytics.py", label="⭐ Phản hồi khách hàng")
+        return
 
-    st.markdown("---")
-    st.markdown("#### 🛠️ Trải nghiệm thanh bộ lọc chuẩn:")
-    filters = render_standard_filters(
-        user_role=role,
-        fixed_cinema_key=cinema_key,
-        key_prefix="home_",
+    # --- MANAGER OPERATIONAL COCKPIT ---
+    from app.data_access import load_operational_overview
+    from app.ui.components import kpi_card
+    from app.ui.format import format_currency, format_percent
+    from core.daily_report import format_metric_value
+
+    col_sel, col_cta = st.columns([2, 1])
+    with col_sel:
+        cinema_opts = ["Tất cả cụm rạp"] + list(CINEMA_MAP.values())
+        selected_cinema = st.selectbox("Xem theo cụm rạp:", options=cinema_opts, key="home_cinema_select")
+        sel_ck = None
+        if selected_cinema != "Tất cả cụm rạp":
+            sel_ck = next((k for k, v in CINEMA_MAP.items() if v == selected_cinema), None)
+    with col_cta:
+        st.markdown("<div style='padding-top:26px;'></div>", unsafe_allow_html=True)
+        st.page_link("pages/8_Bao_cao_cuoi_ngay.py", label="📝 Nhập báo cáo cuối ngày", use_container_width=True)
+
+    ov = load_operational_overview(sel_ck)
+    if ov.get("status") == "ERROR":
+        notice("⚠️ Chưa kết nối được cơ sở dữ liệu vận hành. Một số chỉ số có thể tạm thời trống.", type="warning")
+
+    latest_d = ov.get("latest_date")
+    latest_d_str = format_date(latest_d) if latest_d else "Chưa có dữ liệu"
+    source_vi = (
+        "Báo cáo cuối ngày của quản lý"
+        if ov.get("latest_source") == "MANAGER_REPORT"
+        else "Dữ liệu giao dịch hệ thống"
     )
 
-    st.markdown("**Kết quả bộ lọc đang chọn:**")
-    st.json(
-        {
-            "Cụm rạp": filters.get("cinema_name"),
-            "Mã rạp (cinema_key)": filters.get("cinema_key"),
-            "Khoảng ngày": filters.get("date_label"),
-            "Từ ngày": str(filters.get("start_date")),
-            "Đến ngày": str(filters.get("end_date")),
-            "Nguồn": filters.get("source") or "Tất cả",
-        }
+    section_header(
+        f"Số liệu mới nhất ({latest_d_str})",
+        f"Cụm rạp: {selected_cinema} · Nguồn: {source_vi}",
+        icon="📊",
     )
+
+    k1, k2, k3, k4, k5 = st.columns(5)
+    with k1:
+        kpi_card("Doanh thu vé", float(ov.get("ticket_revenue") or 0), compact_currency=True, icon="🎟️")
+    with k2:
+        kpi_card("Doanh thu bắp nước", float(ov.get("fnb_revenue") or 0), compact_currency=True, icon="🍿")
+    with k3:
+        kpi_card("Lượt khách", int(ov.get("admissions") or 0), unit="lượt", icon="👥")
+    with k4:
+        occ_val = ov.get("occupancy")
+        kpi_card(
+            "Tỷ lệ lấp đầy",
+            format_metric_value(occ_val, "pct2") if occ_val is not None else "Chưa xác định",
+            icon="💺",
+        )
+    with k5:
+        tgt_val = ov.get("target_achievement")
+        kpi_card(
+            "Đạt mục tiêu",
+            format_metric_value(tgt_val, "pct1") if tgt_val is not None else "Chưa xác định",
+            icon="🎯",
+        )
+
+    section_header("Tình trạng vận hành", icon="🚦")
+    s1, s2, s3, s4 = st.columns(4)
+    with s1:
+        today_ok = ov.get("today_report_submitted", False)
+        today_cnt = ov.get("today_reports_count", 0)
+        kpi_card(
+            "Báo cáo hôm nay",
+            f"Đã nhập ({today_cnt})" if today_ok else "Chưa nhập",
+            icon="✅" if today_ok else "📝",
+        )
+    with s2:
+        fc_valid = ov.get("forecast_valid", False)
+        kpi_card(
+            "Dự báo 14 ngày",
+            ov.get("forecast_status_label", "Chưa có dự báo"),
+            icon="📈" if fc_valid else "⚠️",
+        )
+    with s3:
+        issues_cnt = int(ov.get("issues_count") or 0)
+        kpi_card(
+            "Vấn đề cần chú ý",
+            f"{issues_cnt} suất",
+            icon="🚩" if issues_cnt > 0 else "✅",
+        )
+    with s4:
+        rev_sync = ov.get("latest_review_sync")
+        rev_str = rev_sync.strftime("%d/%m/%Y %H:%M") if hasattr(rev_sync, "strftime") else (str(rev_sync)[:16] if rev_sync else "Chưa đồng bộ")
+        kpi_card("Đánh giá Google Maps", rev_str, icon="⭐")
+
+    section_header("Thao tác nhanh", icon="⚡")
+    q1, q2, q3, q4, q5 = st.columns(5)
+    with q1:
+        st.page_link("pages/8_Bao_cao_cuoi_ngay.py", label="📝 Nhập báo cáo cuối ngày")
+    with q2:
+        st.page_link("pages/1_KPI_Dashboard.py", label="📊 Xem doanh thu")
+    with q3:
+        st.page_link("pages/3_Forecasting.py", label="📈 Xem dự báo")
+    with q4:
+        st.page_link("pages/4_Review_Analytics.py", label="⭐ Xem phản hồi khách hàng")
+    with q5:
+        st.page_link("pages/5_DSS_Dashboard.py", label="💡 Xem vấn đề cần cải thiện")
 
 
 # =============================================================================

@@ -10,7 +10,7 @@ Dữ liệu lấy trực tiếp từ PostgreSQL cinema_dw qua Data Access Layer.
 from __future__ import annotations
 
 import sys
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 
 import pandas as pd
@@ -41,6 +41,7 @@ from app.data_access import (
     load_daily_kpi,
     load_data_date_range,
     load_fnb_attach_summary,
+    load_kpi_by_period,
     load_kpi_coverage_by_cinema,
     load_kpi_summary,
     load_occupancy_summary,
@@ -77,34 +78,41 @@ if not max_dt:
     notice("⚠️ Chưa kết nối được cơ sở dữ liệu giao dịch. Vui lòng kiểm tra lại hệ thống.", type="warning")
 
 with st.container(border=True):
-    col_q1, col_q2 = st.columns([2, 1])
+    col_q1, col_q2, col_q3, col_q4 = st.columns([1.6, 1.2, 1.0, 1.2])
+    ref_end = max_dt or date(2026, 9, 30)
+    ref_min = min_dt or date(2025, 10, 1)
+
     with col_q1:
-        if max_dt:
-            preset_opts = [
-                "Toàn bộ dữ liệu",
-                "Kỳ dữ liệu mới nhất (tháng 9/2026)",
-                "Quý 3/2026",
-                "Tùy chọn...",
-            ]
-            preset = st.selectbox("Khoảng thời gian:", preset_opts, key="kpi_preset")
-            if preset == "Toàn bộ dữ liệu":
-                start_d, end_d = min_dt or date(2026, 1, 1), max_dt or date(2026, 9, 30)
-            elif "tháng 9" in preset:
-                start_d, end_d = date(2026, 9, 1), date(2026, 9, 30)
-            elif "Quý 3" in preset:
-                start_d, end_d = date(2026, 7, 1), date(2026, 9, 30)
-            else:
-                cr = st.date_input(
-                    "Chọn khoảng ngày:",
-                    value=(date(2026, 9, 1), date(2026, 9, 30)),
-                    key="kpi_custom_range",
-                )
-                if isinstance(cr, (tuple, list)) and len(cr) == 2:
-                    start_d, end_d = cr
-                else:
-                    start_d = end_d = date(2026, 9, 30)
+        preset_opts = [
+            "30 ngày mới nhất có dữ liệu",
+            "7 ngày mới nhất có dữ liệu",
+            "1 năm gần nhất",
+            "Tùy chọn...",
+        ]
+        preset = st.selectbox("Khoảng thời gian:", preset_opts, index=0, key="kpi_preset")
+        if preset == "30 ngày mới nhất có dữ liệu":
+            end_d = ref_end
+            start_d = max(ref_min, end_d - timedelta(days=29))
+            default_gran_idx = 0  # Ngày
+        elif preset == "7 ngày mới nhất có dữ liệu":
+            end_d = ref_end
+            start_d = max(ref_min, end_d - timedelta(days=6))
+            default_gran_idx = 0  # Ngày
+        elif preset == "1 năm gần nhất":
+            end_d = ref_end
+            start_d = max(ref_min, end_d - timedelta(days=364))
+            default_gran_idx = 2  # Tháng (12 cột)
         else:
-            start_d, end_d = date(2026, 9, 1), date(2026, 9, 30)
+            cr = st.date_input(
+                "Chọn khoảng ngày:",
+                value=(max(ref_min, ref_end - timedelta(days=29)), ref_end),
+                key="kpi_custom_range",
+            )
+            if isinstance(cr, (tuple, list)) and len(cr) == 2:
+                start_d, end_d = cr
+            else:
+                start_d = end_d = ref_end
+            default_gran_idx = 2 if (end_d - start_d).days > 60 else 0
 
     with col_q2:
         cinema_opts = ["Tất cả cụm rạp"] + list(CINEMA_MAP.values())
@@ -116,19 +124,41 @@ with st.container(border=True):
             cinema_key = next((k for k, v in CINEMA_MAP.items() if v == cinema_sel), None)
             cinema_label = cinema_sel
 
+    with col_q3:
+        gran_opts = ["Ngày", "Tuần", "Tháng", "Năm"]
+        gran_sel = st.selectbox("Tổng hợp theo:", gran_opts, index=default_gran_idx, key="kpi_granularity")
+        gran_code = {"Ngày": "day", "Tuần": "week", "Tháng": "month", "Năm": "year"}[gran_sel]
+
+    with col_q4:
+        src_opts = [
+            "Tất cả (chống cộng trùng)",
+            "Chỉ Báo cáo cuối ngày",
+            "Chỉ Dữ liệu giao dịch",
+        ]
+        src_sel = st.selectbox("Nguồn số liệu:", src_opts, index=0, key="kpi_source_mode")
+        source_mode = {
+            "Tất cả (chống cộng trùng)": "COMBINED",
+            "Chỉ Báo cáo cuối ngày": "MANAGER_ONLY",
+            "Chỉ Dữ liệu giao dịch": "DW_ONLY",
+        }[src_sel]
+
     date_hint = (
         f"Dữ liệu khả dụng: {format_date(min_dt)} → {format_date(max_dt)}"
         if min_dt and max_dt
         else "Chưa xác định khoảng ngày dữ liệu"
     )
-    st.caption(f"**Phạm vi đang xem:** {cinema_label} · {format_date(start_d)} → {format_date(end_d)} ({date_hint})")
+    st.caption(
+        f"**Phạm vi đang xem:** {cinema_label} · {format_date(start_d)} → {format_date(end_d)} "
+        f"· Tổng hợp theo **{gran_sel}** · ({date_hint})"
+    )
 
 # ---------------------------------------------------------------------------
 # 4. LOAD DỮ LIỆU
 # ---------------------------------------------------------------------------
 with st.spinner("Đang tải số liệu kinh doanh..."):
-    kpi_summary = load_kpi_summary(cinema_key, start_d, end_d)
-    daily_df    = load_daily_kpi(cinema_key, start_d, end_d)
+    kpi_summary = load_kpi_summary(cinema_key, start_d, end_d, source_mode=source_mode)
+    period_df   = load_kpi_by_period(cinema_key, start_d, end_d, granularity=gran_code, source_mode=source_mode)
+    daily_df    = load_daily_kpi(cinema_key, start_d, end_d, source_mode=source_mode)
     occ_df      = load_occupancy_summary(cinema_key, start_d, end_d)
     fnb_df      = load_fnb_attach_summary(cinema_key, start_d, end_d)
     anom_sum    = load_anomaly_summary(cinema_key, start_d, end_d)
@@ -230,30 +260,52 @@ with c5:
 col_rev_trend, col_rev_cinema = st.columns([1.65, 1])
 with col_rev_trend:
     with st.container(border=True):
-        panel_header("Xu hướng doanh thu theo ngày", "Theo dõi biến động doanh thu vé và bắp nước")
-        if not daily_df.empty:
+        chart_title_map = {
+            "day": "Doanh thu theo ngày",
+            "week": "Doanh thu theo tuần",
+            "month": "Doanh thu theo tháng",
+            "year": "Doanh thu theo năm",
+        }
+        panel_header(
+            chart_title_map.get(gran_code, "Doanh thu theo kỳ"),
+            "Tách rõ doanh thu vé và doanh thu bắp nước (đã chống cộng trùng)",
+        )
+        if not period_df.empty and not period_df.attrs.get("db_error"):
+            x_vals = period_df["period_date"]
+            if gran_code == "month":
+                x_vals = pd.to_datetime(period_df["period_date"]).dt.strftime("%m/%Y")
+            elif gran_code == "year":
+                x_vals = pd.to_datetime(period_df["period_date"]).dt.strftime("%Y")
+
             fig_rev = go.Figure()
-            for ck, grp in daily_df.groupby("cinema_key"):
-                cname = grp["cinema_name"].iloc[0]
-                fig_rev.add_trace(go.Scatter(
-                    x=grp["full_date"],
-                    y=grp["ticket_revenue_clean"],
-                    name=f"Vé — {cname}",
-                    mode="lines+markers",
-                    hovertemplate="%{x|%d/%m/%Y}<br>Doanh thu vé: %{y:,.0f} đ<extra></extra>",
-                ))
-                fig_rev.add_trace(go.Scatter(
-                    x=grp["full_date"],
-                    y=grp["fnb_revenue_clean"],
-                    name=f"Bắp nước — {cname}",
-                    mode="lines",
-                    line=dict(dash="dot"),
-                    hovertemplate="%{x|%d/%m/%Y}<br>Bắp nước: %{y:,.0f} đ<extra></extra>",
-                ))
-            apply_chart_theme(fig_rev, height=360, x_title="Ngày", y_title="Doanh thu (đ)")
+            fig_rev.add_trace(go.Bar(
+                x=x_vals,
+                y=period_df["ticket_revenue_clean"],
+                name="Doanh thu vé",
+                marker_color="#2563EB",
+                hovertemplate="%{x}<br>Doanh thu vé: %{y:,.0f} đ<extra></extra>",
+            ))
+            fig_rev.add_trace(go.Bar(
+                x=x_vals,
+                y=period_df["fnb_revenue_clean"],
+                name="Doanh thu bắp nước",
+                marker_color="#93C5FD",
+                hovertemplate="%{x}<br>Bắp nước: %{y:,.0f} đ<extra></extra>",
+            ))
+            fig_rev.update_layout(barmode="stack")
+            apply_chart_theme(fig_rev, height=360, x_title=gran_sel, y_title="Doanh thu (đ)")
             st.plotly_chart(fig_rev, use_container_width=True)
+
+            peak_idx = period_df["total_revenue_clean"].idxmax()
+            peak_row = period_df.loc[peak_idx]
+            st.caption(
+                f"Nhận xét: Kỳ đạt doanh thu cao nhất là **{format_date(peak_row['period_date'])}** "
+                f"với tổng **{format_currency(peak_row['total_revenue_clean'], compact=True)}** "
+                f"(vé {format_currency(peak_row['ticket_revenue_clean'], compact=True)}, "
+                f"bắp nước {format_currency(peak_row['fnb_revenue_clean'], compact=True)})."
+            )
         else:
-            empty_state("Không có dữ liệu doanh thu theo ngày.", icon="📉")
+            empty_state("Không có dữ liệu doanh thu trong khoảng thời gian đã chọn.", icon="📉")
 
 with col_rev_cinema:
     with st.container(border=True):
@@ -264,24 +316,32 @@ with col_rev_cinema:
                 fnb_rev=("fnb_revenue_clean", "sum"),
             ).reset_index()
             cinema_rev["total_rev"] = cinema_rev["ticket_rev"] + cinema_rev["fnb_rev"]
+            cinema_rev = cinema_rev.sort_values("total_rev", ascending=True)
             fig_bar = go.Figure()
             fig_bar.add_trace(go.Bar(
-                x=cinema_rev["cinema_name"],
-                y=cinema_rev["ticket_rev"],
+                y=cinema_rev["cinema_name"],
+                x=cinema_rev["ticket_rev"],
+                orientation="h",
                 name="Doanh thu vé",
                 marker_color="#2563EB",
-                hovertemplate="%{x}<br>Vé: %{y:,.0f} đ<extra></extra>",
+                hovertemplate="%{y}<br>Vé: %{x:,.0f} đ<extra></extra>",
             ))
             fig_bar.add_trace(go.Bar(
-                x=cinema_rev["cinema_name"],
-                y=cinema_rev["fnb_rev"],
+                y=cinema_rev["cinema_name"],
+                x=cinema_rev["fnb_rev"],
+                orientation="h",
                 name="Bắp nước",
-                marker_color="#A5B4FC",
-                hovertemplate="%{x}<br>Bắp nước: %{y:,.0f} đ<extra></extra>",
+                marker_color="#93C5FD",
+                hovertemplate="%{y}<br>Bắp nước: %{x:,.0f} đ<extra></extra>",
             ))
             fig_bar.update_layout(barmode="stack")
-            apply_chart_theme(fig_bar, height=360)
+            apply_chart_theme(fig_bar, height=360, x_title="Doanh thu (đ)", y_title="")
             st.plotly_chart(fig_bar, use_container_width=True)
+
+            best_c = cinema_rev.iloc[-1]
+            st.caption(
+                f"Nhận xét: **{best_c['cinema_name']}** dẫn đầu với **{format_currency(best_c['total_rev'], compact=True)}**."
+            )
         else:
             empty_state("Không có dữ liệu.")
 
