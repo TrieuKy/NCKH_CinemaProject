@@ -308,6 +308,7 @@ def render_sidebar_navigation(user: dict[str, Any]) -> None:
         if role == "STAFF":
             st.page_link("pages/4_Review_Analytics.py", label="Phản hồi khách hàng")
         else:
+            st.page_link("pages/8_Bao_cao_cuoi_ngay.py", label="Báo cáo cuối ngày")
             st.page_link("pages/1_KPI_Dashboard.py",    label="Tổng quan kinh doanh")
             st.page_link("pages/2_RFM_Segmentation.py", label="Nhóm khách hàng")
             st.page_link("pages/3_Forecasting.py",      label="Dự báo lượng khách")
