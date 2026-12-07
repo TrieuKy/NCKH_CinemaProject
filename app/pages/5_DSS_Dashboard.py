@@ -290,18 +290,71 @@ with col_f2:
     )
 
 filtered = [d for d in decisions if d.severity in sel_sev and d.category in sel_cat]
-st.caption(f"Đang hiển thị {len(filtered)} / {total} đề xuất.")
+# Sắp xếp ưu tiên: CRITICAL -> HIGH -> MEDIUM -> LOW, ưu tiên dữ liệu vận hành mới trước
+sev_rank = {"CRITICAL": 0, "HIGH": 1, "MEDIUM": 2, "LOW": 3}
+filtered.sort(key=lambda d: (0 if _get_decision_mode(d) == "OPERATIONAL" else 1, sev_rank.get(d.severity, 9)))
 
-for d in filtered:
+st.caption(f"Đang hiển thị {len(filtered)} / {total} đề xuất (ưu tiên hiển thị 5 vấn đề quan trọng nhất trước).")
+
+
+def _format_evidence_bullets(d) -> list[str]:
+    """Trích xuất bằng chứng định lượng dễ hiểu cho quản lý từ d.evidence."""
+    bullets: list[str] = []
+    ev_list = d.evidence if isinstance(d.evidence, list) else []
+    for ev in ev_list:
+        if not isinstance(ev, dict):
+            continue
+        if "anomaly_showtimes" in ev and "total_showtimes" in ev:
+            bullets.append(
+                f"Số suất chiếu có dấu hiệu bất thường: **{int(ev['anomaly_showtimes']):,} / {int(ev['total_showtimes']):,} suất** "
+                f"({float(ev.get('value') or 0):.1f}%)."
+            )
+        elif "negative_count" in ev and "mentions_n" in ev:
+            bullets.append(
+                f"Chủ đề **{ev.get('topic', '')}**: **{int(ev['negative_count']):,} / {int(ev['mentions_n']):,} lượt nhắc** "
+                f"mang sắc thái tiêu cực ({float(ev.get('pct_negative') or 0):.1f}%), điểm sao TB {ev.get('avg_rating', 'N/A')}."
+            )
+        elif "customer_count" in ev and "pct_customers" in ev:
+            bullets.append(
+                f"Nhóm **{ev.get('cluster_name', '')}**: **{int(ev['customer_count']):,} hội viên** "
+                f"({float(ev['pct_customers']):.1f}%), chi tiêu TB {float(ev.get('avg_monetary') or 0):,.0f} đ."
+            )
+        elif "expired_rows" in ev:
+            bullets.append(
+                f"Khoảng dự báo cũ: **{ev.get('expired_target_range', 'N/A')}** ({int(ev['expired_rows'])} dòng), "
+                f"dữ liệu gốc gần nhất đến **{ev.get('observed_last_date', 'N/A')}**."
+            )
+        elif "actual_k" in ev:
+            bullets.append(
+                f"Phân khúc hiện chia **{ev.get('actual_k')} nhóm** ({', '.join(ev.get('present_clusters', []))})."
+            )
+        fresh = ev.get("freshness")
+        if isinstance(fresh, dict) and fresh.get("source_as_of_date"):
+            bullets.append(
+                f"Mốc dữ liệu cập nhật: **{fresh['source_as_of_date']}** "
+                f"(cách ngày xem xét {fresh.get('age_days', '?')} ngày)."
+            )
+    return bullets
+
+
+def _clean_manager_title(d) -> str:
+    """Loại bỏ tiền tố kỹ thuật như [DỮ LIỆU QUÁ HẠN] khỏi tiêu đề quản lý."""
+    t = str(d.title or "")
+    t = t.replace("[DỮ LIỆU QUÁ HẠN] ", "").replace("[DỮ LIỆU QUÁ HẠN]", "")
+    return t.strip()
+
+
+def _render_dss_card(d, expanded_default: bool = False) -> None:
     d_mode = _get_decision_mode(d)
     is_historical = d_mode != "OPERATIONAL"
     sev_icon = SEV_ICON.get(d.severity, "⚪")
     sev_label = SEV_VI.get(d.severity, d.severity)
     cat_label = CAT_VI.get(d.category, d.category)
     cinema_txt = CINEMA_MAP.get(d.cinema_key, "Toàn hệ thống") if d.cinema_key else "Toàn hệ thống"
+    clean_title = _clean_manager_title(d)
 
     mode_tag = " · [Tham khảo lịch sử]" if is_historical else ""
-    with st.expander(f"{sev_icon} {d.title} — {cinema_txt}{mode_tag}", expanded=False):
+    with st.expander(f"{sev_icon} {clean_title} — {cinema_txt}{mode_tag}", expanded=expanded_default):
         st.markdown(
             f"{badge(sev_label, level=sev_label)} &nbsp; "
             f"**Lĩnh vực:** {_html.escape(cat_label)} &nbsp;|&nbsp; "
@@ -313,21 +366,58 @@ for d in filtered:
         if is_historical:
             st.warning("⚠️ Đề xuất này dựa trên dữ liệu đã cũ, chỉ dùng để tham khảo hoặc rút kinh nghiệm.")
 
-        st.info(f"**Việc nên làm:** {d.recommendation}")
+        # 1. Điều gì đã xảy ra?
+        what_happened = (
+            d.explanation.get("what_happened")
+            if isinstance(d.explanation, dict) and d.explanation.get("what_happened")
+            else clean_title
+        )
+        # Làm mềm thuật ngữ kỹ thuật nếu có trong câu mô tả
+        what_happened = (
+            str(what_happened)
+            .replace("ghi nhận cờ is_anomaly_showtime=TRUE", "được hệ thống đánh dấu có dấu hiệu bất thường")
+            .replace("target_date <= reference_date", "đã qua ngày hiện tại")
+        )
+        st.markdown(f"**1. Điều gì đã xảy ra?**  \n{what_happened}")
 
+        # 2. Bằng chứng cụ thể là gì?
+        ev_bullets = _format_evidence_bullets(d)
+        if ev_bullets:
+            st.markdown("**2. Bằng chứng cụ thể:**")
+            for b in ev_bullets:
+                st.markdown(f"• {b}")
+
+        # 3. Nguyên nhân cần kiểm tra / Vì sao cần chú ý?
+        why_txt = (
+            d.explanation.get("why_recommended")
+            if isinstance(d.explanation, dict) and d.explanation.get("why_recommended")
+            else "Cần đối chiếu số liệu thực tế tại rạp để xác định nguyên nhân cụ thể."
+        )
+        st.markdown(f"**3. Vì sao cần chú ý & nguyên nhân cần kiểm tra?**  \n{why_txt}")
+
+        # 4. Người quản lý nên làm gì?
+        st.info(f"**4. Việc nên làm:** {d.recommendation}")
         if isinstance(d.explanation, dict):
-            if d.explanation.get("what_happened"):
-                st.markdown(f"**Thực trạng ghi nhận:** {d.explanation['what_happened']}")
-            if d.explanation.get("why_recommended"):
-                st.markdown(f"**Lý do đề xuất:** {d.explanation['why_recommended']}")
             checks = d.explanation.get("manager_checks")
             if isinstance(checks, list) and checks:
-                st.markdown("**Quản lý nên kiểm tra thêm:**")
+                st.markdown("**Các bước kiểm tra gợi ý:**")
                 for c in checks:
                     st.markdown(f"• {c}")
 
         if d.limitations:
             st.caption("Giới hạn dữ liệu: " + " | ".join(str(x) for x in d.limitations))
+
+
+top_items = filtered[:5]
+rest_items = filtered[5:]
+
+for idx, d in enumerate(top_items):
+    _render_dss_card(d, expanded_default=(idx == 0))
+
+if rest_items:
+    with st.expander(f"📂 Xem thêm {len(rest_items)} đề xuất khác", expanded=False):
+        for d in rest_items:
+            _render_dss_card(d, expanded_default=False)
 
 # ---------------------------------------------------------------------------
 # THÔNG TIN KỸ THUẬT & KIỂM ĐỊNH (THU GỌN)
