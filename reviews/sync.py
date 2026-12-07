@@ -232,19 +232,24 @@ def check_sync_readiness(
     if not is_active:
         reason = f"Rạp {cfg['cinema_name']} chưa kích hoạt nguồn Google Maps (is_active=FALSE)."
         ready = False
+        error_category = "INACTIVE_SOURCE"
     elif not place_id:
         reason = f"Rạp {cfg['cinema_name']} chưa có Google Place ID."
         ready = False
+        error_category = "NO_PLACE_ID"
     elif not token_present:
         reason = "Chưa cấu hình biến môi trường APIFY_TOKEN trong .env."
         ready = False
+        error_category = "NO_TOKEN"
     else:
         reason = "Sẵn sàng đồng bộ."
         ready = True
+        error_category = None
 
     return {
         "ready": ready,
         "reason": reason,
+        "error_category": error_category,
         "cinema_key": cfg["cinema_key"],
         "cinema_id": cfg["cinema_id"],
         "cinema_name": cfg["cinema_name"],
@@ -282,6 +287,7 @@ def sync_cinema_reviews(
     if not readiness["ready"]:
         return {
             "status": "BLOCKED",
+            "error_category": readiness.get("error_category") or "BLOCKED",
             "message": readiness["reason"],
             "cinema_key": cinema_key,
             "cinema_name": readiness.get("cinema_name"),
@@ -411,9 +417,16 @@ def sync_cinema_reviews(
                 "synced_at": committed_at,
             }
 
+        no_new = (rows_fetched == 0 or rows_new == 0)
+        msg_ok = (
+            "Đồng bộ hoàn tất: không có đánh giá mới nào (tất cả đã có hoặc rỗng)."
+            if no_new
+            else "Đồng bộ và xử lý ngôn ngữ tự nhiên hoàn tất."
+        )
         return {
             "status": "OK",
-            "message": "Đồng bộ và xử lý ngôn ngữ tự nhiên hoàn tất.",
+            "error_category": "NO_NEW_REVIEWS" if no_new else None,
+            "message": msg_ok,
             "cinema_key": cinema_key,
             "cinema_name": cfg["cinema_name"],
             "rows_fetched": rows_fetched,
@@ -429,14 +442,21 @@ def sync_cinema_reviews(
     except Exception as exc:
         err_type = type(exc).__name__
         safe_err = sanitize_error_message(exc)
+        low_err = safe_err.lower()
+        if any(k in low_err for k in ("connection", "timeout", "timed out", "network", "dns", "ssl", "socket")):
+            err_cat = "NETWORK_ERROR"
+        else:
+            err_cat = "APIFY_ERROR"
         logger.error(
-            "Google Maps review sync failed | cinema_key=%s | error_type=%s | detail=%s",
+            "Google Maps review sync failed | cinema_key=%s | error_type=%s | category=%s | detail=%s",
             cinema_key,
             err_type,
+            err_cat,
             safe_err,
         )
         return {
             "status": "ERROR",
+            "error_category": err_cat,
             "message": f"Đồng bộ thất bại (dữ liệu cũ vẫn được giữ nguyên): {safe_err}",
             "cinema_key": cinema_key,
             "cinema_name": readiness.get("cinema_name"),

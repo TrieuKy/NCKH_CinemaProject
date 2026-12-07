@@ -48,16 +48,18 @@ class FakeDataset:
 
 
 class FakeActor:
+    """Mirrors real apify-client 3.6.0 ActorClient.call(run_input=..., run_timeout=...) signature."""
+
     def __init__(self, run_id: str, dataset_id: str, error: Exception | None = None):
         self._run_id = run_id
         self._dataset_id = dataset_id
         self._error = error
         self.last_run_input = None
-        self.last_timeout_secs = None
+        self.last_run_timeout = None
 
-    def call(self, run_input=None, timeout_secs=180):
+    def call(self, *, run_input=None, run_timeout=None):
         self.last_run_input = run_input
-        self.last_timeout_secs = timeout_secs
+        self.last_run_timeout = run_timeout
         if self._error is not None:
             raise self._error
         return {"id": self._run_id, "defaultDatasetId": self._dataset_id}
@@ -316,5 +318,54 @@ def test_build_safe_review_source_link_accuracy_and_safety() -> None:
 
     # Unsafe URLs rejected
     assert build_safe_review_source_link(review_url="javascript:alert(1)", cinema_maps_url=None) is None
+
+
+def test_crawler_matches_real_apify_actor_client_signature() -> None:
+    """Verify _call_actor_compat matches the real installed apify-client ActorClient.call signature."""
+    import inspect
+    from datetime import timedelta
+    from apify_client import ApifyClient
+    from reviews.crawler import _call_actor_compat
+
+    real_actor = ApifyClient("dummy_token_for_sig_check").actor("dummy/actor")
+    real_sig = inspect.signature(real_actor.call)
+    assert "run_timeout" in real_sig.parameters
+    assert "timeout_secs" not in real_sig.parameters
+
+    # Bind _call_actor_compat's resolved kwargs against the real ActorClient.call signature
+    fake = FakeActor("r1", "d1")
+    _call_actor_compat(fake, run_input={"placeIds": ["x"]}, timeout_secs=120)
+    assert fake.last_run_timeout == timedelta(seconds=120)
+
+    bound = real_sig.bind_partial(run_input={"placeIds": ["x"]}, run_timeout=fake.last_run_timeout)
+    assert bound.arguments["run_timeout"] == timedelta(seconds=120)
+
+
+def test_sync_error_categories_no_token_network_and_no_new_reviews(pg_test_prefix, monkeypatch) -> None:
+    engine, _ = pg_test_prefix
+
+    # 1. Missing token -> BLOCKED + NO_TOKEN
+    monkeypatch.delenv("APIFY_TOKEN", raising=False)
+    res_no_tok = sync_cinema_reviews(engine, cinema_key=1, confirmed=True, user_role="MANAGER")
+    assert res_no_tok["status"] == "BLOCKED"
+    assert res_no_tok["error_category"] == "NO_TOKEN"
+
+    # 2. Network error -> ERROR + NETWORK_ERROR
+    monkeypatch.setenv("APIFY_TOKEN", "apify_api_fake_token")
+    net_client = FakeApifyClient([], error=ConnectionError("Connection timed out to api.apify.com"))
+    res_net = sync_cinema_reviews(
+        engine, cinema_key=1, confirmed=True, user_role="MANAGER", apify_client=net_client
+    )
+    assert res_net["status"] == "ERROR"
+    assert res_net["error_category"] == "NETWORK_ERROR"
+
+    # 3. Empty dataset -> OK + NO_NEW_REVIEWS
+    empty_client = FakeApifyClient([])
+    res_empty = sync_cinema_reviews(
+        engine, cinema_key=1, confirmed=True, user_role="MANAGER", apify_client=empty_client
+    )
+    assert res_empty["status"] == "OK"
+    assert res_empty["error_category"] == "NO_NEW_REVIEWS"
+    assert res_empty["rows_new"] == 0
     assert build_safe_review_source_link(review_url="https://evil.com/a b", cinema_maps_url=None) is None
     assert sanitize_error_message("Bearer abc123secret") == "Bearer ***"

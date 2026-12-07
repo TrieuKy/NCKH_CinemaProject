@@ -15,10 +15,11 @@ Quy định bắt buộc:
 
 from __future__ import annotations
 
+import inspect
 import logging
 import os
 import unicodedata
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -118,6 +119,25 @@ def get_cinema_crawl_config(engine: Engine, cinema_key_or_id: Any) -> Optional[D
 # Hàm cào chính
 # ---------------------------------------------------------------------------
 
+def _call_actor_compat(actor_client: Any, run_input: Dict[str, Any], timeout_secs: int) -> Any:
+    """
+    Gọi ActorClient.call() tương thích với chữ ký thực tế của apify-client:
+    - apify-client 3.x dùng `run_timeout: timedelta | None`.
+    - Phiên bản cũ (1.x/2.x) dùng `timeout_secs: int`.
+    """
+    sig = inspect.signature(actor_client.call)
+    params = sig.parameters
+    has_var_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+    kwargs: Dict[str, Any] = {"run_input": run_input}
+    if "run_timeout" in params:
+        kwargs["run_timeout"] = timedelta(seconds=int(timeout_secs))
+    elif "timeout_secs" in params:
+        kwargs["timeout_secs"] = int(timeout_secs)
+    elif has_var_kw:
+        kwargs["run_timeout"] = timedelta(seconds=int(timeout_secs))
+    return actor_client.call(**kwargs)
+
+
 def fetch_reviews_apify(
     cinema_config: Dict[str, Any],
     max_reviews: int = 100,
@@ -186,7 +206,7 @@ def fetch_reviews_apify(
         run_input["startUrls"] = [{"url": cinema_config["maps_url"]}]
 
     logger.info("Gọi Apify Actor %s cho rạp %s (max=%d)...", ACTOR_ID, cinema_id, limit)
-    run = client.actor(ACTOR_ID).call(run_input=run_input, timeout_secs=timeout_secs)
+    run = _call_actor_compat(client.actor(ACTOR_ID), run_input=run_input, timeout_secs=timeout_secs)
 
     if not run:
         raise RuntimeError("Apify Actor không trả về kết quả.")
