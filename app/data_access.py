@@ -140,7 +140,9 @@ def _combined_kpi_cte(cinema_clause_dw: str, cinema_clause_mgr: str, source_mode
                 k.ticket_revenue_clean::NUMERIC AS ticket_revenue_clean,
                 k.fnb_revenue_clean::NUMERIC AS fnb_revenue_clean,
                 k.ticket_qty_clean::BIGINT AS ticket_qty_clean,
+                NULL::BIGINT AS admissions_actual,
                 k.atp_clean::NUMERIC AS atp_clean,
+                NULL::NUMERIC AS revenue_per_admission,
                 NULL::INTEGER AS admit_target,
                 NULL::INTEGER AS capacity,
                 NULL::INTEGER AS concession_transactions,
@@ -160,8 +162,10 @@ def _combined_kpi_cte(cinema_clause_dw: str, cinema_clause_mgr: str, source_mode
                 c.cinema_name,
                 r.bo_net::NUMERIC AS ticket_revenue_clean,
                 r.co_net::NUMERIC AS fnb_revenue_clean,
-                r.admit_actual::BIGINT AS ticket_qty_clean,
-                CASE WHEN r.admit_actual > 0 THEN r.bo_net::NUMERIC / r.admit_actual ELSE NULL END AS atp_clean,
+                NULL::BIGINT AS ticket_qty_clean,
+                r.admit_actual::BIGINT AS admissions_actual,
+                NULL::NUMERIC AS atp_clean,
+                CASE WHEN r.admit_actual > 0 THEN r.bo_net::NUMERIC / r.admit_actual ELSE NULL END AS revenue_per_admission,
                 r.admit_target,
                 r.capacity,
                 r.concession_transactions,
@@ -173,7 +177,8 @@ def _combined_kpi_cte(cinema_clause_dw: str, cinema_clause_mgr: str, source_mode
             {cinema_clause_mgr}
         )
         """
-    # COMBINED: ưu tiên MANAGER_REPORT trên cặp (cinema_key, full_date) trùng để không cộng trùng
+    # COMBINED: ưu tiên MANAGER_REPORT trên cặp (cinema_key, full_date) trùng để không cộng trùng,
+    # đồng thời tách biệt rõ `ticket_qty_clean` (vé bán DW) và `admissions_actual` (lượt khách báo cáo rạp).
     return f"""
     WITH dw_part AS (
         SELECT
@@ -195,8 +200,8 @@ def _combined_kpi_cte(cinema_clause_dw: str, cinema_clause_mgr: str, source_mode
             c.cinema_name,
             r.bo_net::NUMERIC AS ticket_revenue_clean,
             r.co_net::NUMERIC AS fnb_revenue_clean,
-            r.admit_actual::BIGINT AS ticket_qty_clean,
-            CASE WHEN r.admit_actual > 0 THEN r.bo_net::NUMERIC / r.admit_actual ELSE NULL END AS atp_clean,
+            r.admit_actual::BIGINT AS admissions_actual,
+            CASE WHEN r.admit_actual > 0 THEN r.bo_net::NUMERIC / r.admit_actual ELSE NULL END AS revenue_per_admission,
             r.admit_target,
             r.capacity,
             r.concession_transactions
@@ -212,8 +217,10 @@ def _combined_kpi_cte(cinema_clause_dw: str, cinema_clause_mgr: str, source_mode
             COALESCE(m.cinema_name, d.cinema_name) AS cinema_name,
             COALESCE(m.ticket_revenue_clean, d.ticket_revenue_clean, 0) AS ticket_revenue_clean,
             COALESCE(m.fnb_revenue_clean, d.fnb_revenue_clean, 0) AS fnb_revenue_clean,
-            COALESCE(m.ticket_qty_clean, d.ticket_qty_clean, 0) AS ticket_qty_clean,
-            CASE WHEN m.full_date IS NOT NULL THEN m.atp_clean ELSE d.atp_clean END AS atp_clean,
+            CASE WHEN m.full_date IS NOT NULL THEN NULL::BIGINT ELSE d.ticket_qty_clean END AS ticket_qty_clean,
+            m.admissions_actual,
+            CASE WHEN m.full_date IS NOT NULL THEN NULL::NUMERIC ELSE d.atp_clean END AS atp_clean,
+            m.revenue_per_admission,
             m.admit_target,
             m.capacity,
             m.concession_transactions,
@@ -262,7 +269,9 @@ def load_daily_kpi(
                 ticket_revenue_clean,
                 fnb_revenue_clean,
                 ticket_qty_clean,
+                admissions_actual,
                 atp_clean,
+                revenue_per_admission,
                 admit_target,
                 capacity,
                 concession_transactions,
@@ -316,10 +325,14 @@ def load_kpi_by_period(
                 SUM(ticket_revenue_clean) AS ticket_revenue_clean,
                 SUM(fnb_revenue_clean) AS fnb_revenue_clean,
                 SUM(ticket_revenue_clean + fnb_revenue_clean) AS total_revenue_clean,
-                SUM(ticket_qty_clean) AS ticket_qty_clean,
+                COALESCE(SUM(ticket_qty_clean), 0)::BIGINT AS ticket_qty_clean,
+                COALESCE(SUM(admissions_actual), 0)::BIGINT AS admissions_actual,
                 CASE WHEN SUM(ticket_qty_clean) > 0
-                     THEN SUM(ticket_revenue_clean)::NUMERIC / SUM(ticket_qty_clean)
+                     THEN SUM(CASE WHEN ticket_qty_clean IS NOT NULL THEN ticket_revenue_clean ELSE 0 END)::NUMERIC / SUM(ticket_qty_clean)
                      ELSE NULL END AS atp_clean,
+                CASE WHEN SUM(admissions_actual) > 0
+                     THEN SUM(CASE WHEN admissions_actual IS NOT NULL THEN ticket_revenue_clean ELSE 0 END)::NUMERIC / SUM(admissions_actual)
+                     ELSE NULL END AS revenue_per_admission,
                 COUNT(DISTINCT full_date) AS active_days
             FROM combined_kpi
             GROUP BY DATE_TRUNC('{trunc_unit}', full_date)::DATE
@@ -361,14 +374,18 @@ def load_kpi_summary(
             SELECT
                 SUM(ticket_revenue_clean) AS ticket_revenue_clean,
                 SUM(fnb_revenue_clean)    AS fnb_revenue_clean,
-                SUM(ticket_qty_clean)     AS ticket_qty_clean,
+                COALESCE(SUM(ticket_qty_clean), 0) AS ticket_qty_clean,
                 CASE WHEN SUM(ticket_qty_clean) > 0
-                     THEN SUM(ticket_revenue_clean)::NUMERIC / SUM(ticket_qty_clean)
+                     THEN SUM(CASE WHEN ticket_qty_clean IS NOT NULL THEN ticket_revenue_clean ELSE 0 END)::NUMERIC / SUM(ticket_qty_clean)
                      ELSE NULL END AS atp_clean,
                 COUNT(DISTINCT full_date) AS data_days,
                 COUNT(*) FILTER (WHERE data_source = 'MANAGER_REPORT') AS manager_report_rows,
                 COUNT(*) FILTER (WHERE data_source = 'DW_TRANSACTION') AS dw_rows,
-                COUNT(*) FILTER (WHERE has_dw_overlap) AS overlap_rows
+                COUNT(*) FILTER (WHERE has_dw_overlap) AS overlap_rows,
+                COALESCE(SUM(admissions_actual), 0) AS admissions_actual,
+                CASE WHEN SUM(admissions_actual) > 0
+                     THEN SUM(CASE WHEN admissions_actual IS NOT NULL THEN ticket_revenue_clean ELSE 0 END)::NUMERIC / SUM(admissions_actual)
+                     ELSE NULL END AS revenue_per_admission
             FROM combined_kpi
         """)
         with eng.connect() as conn:
@@ -380,7 +397,9 @@ def load_kpi_summary(
                 "ticket_revenue_clean": 0.0,
                 "fnb_revenue_clean": 0.0,
                 "ticket_qty_clean": 0,
+                "admissions_actual": 0,
                 "atp_clean": None,
+                "revenue_per_admission": None,
                 "data_days": 0,
                 "manager_report_rows": 0,
                 "dw_rows": 0,
@@ -391,7 +410,9 @@ def load_kpi_summary(
             "ticket_revenue_clean": float(row[0] or 0),
             "fnb_revenue_clean":    float(row[1] or 0),
             "ticket_qty_clean":     int(row[2] or 0),
+            "admissions_actual":    int(row[8] or 0),
             "atp_clean":            float(row[3]) if row[3] is not None else None,
+            "revenue_per_admission": float(row[9]) if row[9] is not None else None,
             "data_days":            data_days,
             "manager_report_rows":  int(row[5] or 0),
             "dw_rows":              int(row[6] or 0),
