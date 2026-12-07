@@ -244,25 +244,54 @@ with c4:
 # ---------------------------------------------------------------------------
 # BIỂU ĐỒ CHÍNH
 # ---------------------------------------------------------------------------
+# Ưu tiên hiển thị dự báo lượt khách hằng ngày ('admissions') nếu có dữ liệu vận hành mới
+admissions_fc = fc_df[fc_df["metric_type"] == "admissions"] if (not fc_df.empty and "metric_type" in fc_df.columns) else pd.DataFrame()
 if fc_meta["is_operational_ready"] and not fc_df.empty:
     section_header("Dự báo lượng khách 14 ngày tới", icon="📈")
-    target_col = fc_df["target_date"].apply(lambda x: x.date() if isinstance(x, pd.Timestamp) else x)
-    valid_fc = fc_df[
-        (~fc_df["is_test"])
+    target_df = admissions_fc if not admissions_fc.empty else fc_df
+    if not admissions_fc.empty:
+        notice("Nguồn dự báo: **Lượt khách hằng ngày (`admissions`)** từ Báo cáo cuối ngày.", type="info")
+    else:
+        notice("Nguồn dự báo: **Số vé bán theo khung giờ (`tickets`)** từ dữ liệu giao dịch.", type="info")
+    target_col = target_df["target_date"].apply(lambda x: x.date() if isinstance(x, pd.Timestamp) else x)
+    valid_fc = target_df[
+        (~target_df["is_test"])
         & (target_col > today_ref)
         & (target_col <= fc_meta["horizon_end"])
     ].sort_values("target_date")
     _plot_forecast(valid_fc, label="Dự báo 14 ngày tới", technical=False)
 else:
+    from app.data_access import get_db_engine
+    from core.forecast import MIN_DAILY_REPORT_DAYS, check_daily_admissions_readiness, load_daily_manager_admissions
+
+    readiness_msg = "Chưa đủ dữ liệu cập nhật để tạo dự báo đáng tin cậy."
+    try:
+        if fc_cinema_key is not None:
+            adm_df = load_daily_manager_admissions(get_db_engine(), fc_cinema_key)
+            r_info = check_daily_admissions_readiness(adm_df, reference_date=today_ref)
+            readiness_msg = r_info["reason"]
+        else:
+            counts = [
+                len(load_daily_manager_admissions(get_db_engine(), ck))
+                for ck in CINEMA_MAP
+            ]
+            readiness_msg = (
+                f"Chưa đủ dữ liệu cập nhật để tạo dự báo đáng tin cậy "
+                f"(Báo cáo cuối ngày hiện có {min(counts)}–{max(counts)}/{MIN_DAILY_REPORT_DAYS} ngày mỗi rạp)."
+            )
+    except Exception:
+        pass
+
     attention_box(
         [
-            "Hiện chưa có dự báo hợp lệ cho 14 ngày sắp tới.",
-            f"Dữ liệu bán vé gần nhất chỉ có đến {obs_display}, nên dự báo cũ không còn phản ánh nhu cầu hiện tại.",
-            "Cần cập nhật dữ liệu giao dịch mới và chạy lại dự báo trước khi lập kế hoạch nhân sự hoặc lịch chiếu.",
+            readiness_msg,
+            f"Dữ liệu giao dịch lịch sử gần nhất chỉ có đến {obs_display}, nên dự báo cũ không còn phản ánh nhu cầu hiện tại.",
+            "Vui lòng nhập đầy đủ Báo cáo cuối ngày để hệ thống tự động huấn luyện và cập nhật dự báo 14 ngày tới.",
         ],
-        title="Điều gì cần chú ý?",
+        title="Chưa đủ dữ liệu dự báo hiện hành",
         level="warning",
     )
+    st.page_link("pages/8_Bao_cao_cuoi_ngay.py", label="📝 Đi tới Báo cáo cuối ngày")
 
 # ---------------------------------------------------------------------------
 # THÔNG TIN KỸ THUẬT & KIỂM ĐỊNH (THU GỌN)

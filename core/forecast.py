@@ -1098,3 +1098,316 @@ def run_forecast(engine: Engine, cinema_key: Optional[int] = None) -> Dict[str, 
         "test_forecast_count": len(test_df) * 3,
         "future_forecast_count": len(future_df),
     }
+
+
+# ──────────────────────────────────────────────────────────────────────
+# 8. PIPELINE DỰ BÁO LIÊN TỤC TỪ BÁO CÁO HẰNG NGÀY (ADMISSIONS)
+# ──────────────────────────────────────────────────────────────────────
+MIN_DAILY_REPORT_DAYS = 28
+MAX_DAILY_REPORT_STALE_DAYS = 7
+
+
+def load_daily_manager_admissions(engine: Engine, cinema_key: int) -> pd.DataFrame:
+    """
+    Trích xuất chuỗi lượt khách thực tế hằng ngày (admit_actual) từ cinema_dw.daily_manager_report.
+    Tách biệt hoàn toàn với metric_type='tickets' (fact_showtime_summary) của pipeline nghiên cứu.
+    """
+    sql = text("""
+        SELECT report_date AS target_date,
+               cinema_key,
+               admit_actual::FLOAT AS admissions,
+               capacity::FLOAT AS capacity
+        FROM cinema_dw.daily_manager_report
+        WHERE cinema_key = :cinema_key
+        ORDER BY report_date ASC
+    """)
+    with engine.connect() as conn:
+        df = pd.read_sql(sql, conn, params={"cinema_key": int(cinema_key)})
+    if not df.empty:
+        df["target_date"] = pd.to_datetime(df["target_date"]).dt.date
+    return df
+
+
+def check_daily_admissions_readiness(
+    df: pd.DataFrame,
+    *,
+    reference_date: Optional[date] = None,
+    min_days: int = MIN_DAILY_REPORT_DAYS,
+    max_stale_days: int = MAX_DAILY_REPORT_STALE_DAYS,
+) -> Dict[str, Any]:
+    """
+    Kiểm tra điều kiện dữ liệu trước khi tạo dự báo 14 ngày từ báo cáo hằng ngày:
+    1. Đủ số ngày lịch sử tối thiểu (mặc định >= 28 ngày để tạo lag_14 + validation split).
+    2. Dữ liệu mới nhất không bị quá cũ (<= max_stale_days so với reference_date).
+    """
+    ref_d = reference_date or date.today()
+    if df is None or df.empty:
+        return {
+            "ready": False,
+            "status": "INSUFFICIENT_DATA",
+            "days_available": 0,
+            "min_days": min_days,
+            "latest_date": None,
+            "reason": f"Chưa đủ dữ liệu cập nhật để tạo dự báo đáng tin cậy (0/{min_days} ngày báo cáo).",
+        }
+
+    unique_days = int(df["target_date"].nunique())
+    latest_date = max(df["target_date"])
+    if unique_days < min_days:
+        return {
+            "ready": False,
+            "status": "INSUFFICIENT_DATA",
+            "days_available": unique_days,
+            "min_days": min_days,
+            "latest_date": latest_date,
+            "reason": (
+                f"Chưa đủ dữ liệu cập nhật để tạo dự báo đáng tin cậy "
+                f"(hiện có {unique_days}/{min_days} ngày báo cáo)."
+            ),
+        }
+
+    age_days = (ref_d - latest_date).days
+    if age_days > max_stale_days:
+        return {
+            "ready": False,
+            "status": "STALE_DATA",
+            "days_available": unique_days,
+            "min_days": min_days,
+            "latest_date": latest_date,
+            "reason": (
+                f"Chưa đủ dữ liệu cập nhật để tạo dự báo đáng tin cậy "
+                f"(báo cáo mới nhất ngày {latest_date.strftime('%d/%m/%Y')} đã cách {age_days} ngày)."
+            ),
+        }
+
+    return {
+        "ready": True,
+        "status": "READY",
+        "days_available": unique_days,
+        "min_days": min_days,
+        "latest_date": latest_date,
+        "reason": "Đủ dữ liệu cập nhật và đảm bảo độ dài chuỗi thời gian.",
+    }
+
+
+def _build_daily_admissions_features(df: pd.DataFrame) -> pd.DataFrame:
+    """Tạo đặc trưng trễ và lịch cho chuỗi lượt khách hằng ngày (không rò rỉ tương lai)."""
+    official_holidays, peak_days = get_holiday_sets(2024, 2028)
+    work = df.sort_values("target_date").copy()
+    dt_idx = pd.to_datetime(work["target_date"])
+    work["day_of_week"] = dt_idx.dt.day_of_week
+    work["is_weekend"] = (work["day_of_week"] >= 5).astype(int)
+    work["is_holiday"] = work["target_date"].isin(official_holidays).astype(int)
+    work["is_peak_day"] = work["target_date"].isin(peak_days).astype(int)
+    work["lag_7"] = work["admissions"].shift(7)
+    work["lag_14"] = work["admissions"].shift(14)
+    work["rolling_7_mean"] = work["admissions"].shift(1).rolling(7, min_periods=1).mean()
+    work["rolling_7_std"] = work["admissions"].shift(1).rolling(7, min_periods=1).std().fillna(0.0)
+    return work
+
+
+def _train_and_rollout_daily_admissions(
+    df: pd.DataFrame,
+    horizon_days: int = FUTURE_HORIZON_DAYS,
+) -> Tuple[pd.DataFrame, Dict[str, float]]:
+    """
+    Huấn luyện mô hình XGBoost theo mốc thời gian động (chia tập theo thứ tự thời gian,
+    không xáo trộn, không lấy dữ liệu tương lai) và dự báo 14 ngày tiếp theo.
+    """
+    from xgboost import XGBRegressor
+
+    feat_cols = [
+        "day_of_week",
+        "is_weekend",
+        "is_holiday",
+        "is_peak_day",
+        "lag_7",
+        "lag_14",
+        "rolling_7_mean",
+        "rolling_7_std",
+    ]
+    full_feat = _build_daily_admissions_features(df)
+    trainable = full_feat.dropna(subset=["lag_7", "lag_14"]).copy()
+
+    # Chia tập theo thời gian: val_days ở cuối chuỗi
+    val_days = min(14, max(5, len(trainable) // 4))
+    train_part = trainable.iloc[:-val_days]
+    val_part = trainable.iloc[-val_days:]
+
+    if len(train_part) < 5 or len(val_part) < 3:
+        raise ValueError("Chuỗi đặc trưng trễ sau khi loại NaN chưa đủ dài để kiểm định theo thời gian.")
+
+    model_val = XGBRegressor(
+        n_estimators=120,
+        max_depth=3,
+        learning_rate=0.08,
+        subsample=0.85,
+        random_state=42,
+        verbosity=0,
+    )
+    model_val.fit(train_part[feat_cols], train_part["admissions"])
+    val_pred = np.maximum(0.0, model_val.predict(val_part[feat_cols]))
+    val_metrics = evaluate_forecast(val_part["admissions"].values, val_pred)
+    residuals = val_part["admissions"].values - val_pred
+    sigma = float(np.std(residuals, ddof=1)) if len(residuals) > 1 else float(val_metrics["rmse"])
+    sigma = max(sigma, 1.0)
+
+    # Huấn luyện lại trên toàn bộ lịch sử đã có tính tới latest_date để dự báo horizon_days
+    model_full = XGBRegressor(
+        n_estimators=120,
+        max_depth=3,
+        learning_rate=0.08,
+        subsample=0.85,
+        random_state=42,
+        verbosity=0,
+    )
+    model_full.fit(trainable[feat_cols], trainable["admissions"])
+
+    official_holidays, peak_days = get_holiday_sets(2024, 2028)
+    history_map: Dict[date, float] = {
+        r["target_date"]: float(r["admissions"])
+        for _, r in df.iterrows()
+    }
+    latest_date = max(df["target_date"])
+    cinema_key = int(df["cinema_key"].iloc[0])
+
+    future_rows: List[Dict[str, Any]] = []
+    for step in range(1, horizon_days + 1):
+        cur_d = latest_date + timedelta(days=step)
+        dow = cur_d.weekday()
+        lag_7 = history_map.get(cur_d - timedelta(days=7), float(np.mean(list(history_map.values())[-7:])))
+        lag_14 = history_map.get(cur_d - timedelta(days=14), lag_7)
+        past_7 = [history_map.get(cur_d - timedelta(days=k)) for k in range(1, 8)]
+        past_7_vals = [v for v in past_7 if v is not None]
+        roll_mean = float(np.mean(past_7_vals)) if past_7_vals else lag_7
+        roll_std = float(np.std(past_7_vals, ddof=1)) if len(past_7_vals) > 1 else 0.0
+
+        row_x = pd.DataFrame([{
+            "day_of_week": dow,
+            "is_weekend": int(dow >= 5),
+            "is_holiday": int(cur_d in official_holidays),
+            "is_peak_day": int(cur_d in peak_days),
+            "lag_7": lag_7,
+            "lag_14": lag_14,
+            "rolling_7_mean": roll_mean,
+            "rolling_7_std": roll_std,
+        }])
+        yhat = float(max(0.0, model_full.predict(row_x[feat_cols])[0]))
+        half_width = 1.28 * sigma * float(np.sqrt(1.0 + 0.05 * (step - 1)))
+        history_map[cur_d] = yhat
+
+        future_rows.append({
+            "target_date": cur_d,
+            "cinema_key": cinema_key,
+            "time_slot": "Cả ngày",
+            "model_name": "daily_admissions_xgb",
+            "metric_type": "admissions",
+            "yhat": round(yhat, 2),
+            "yhat_lower": round(max(0.0, yhat - half_width), 2),
+            "yhat_upper": round(yhat + half_width, 2),
+            "is_test": False,
+        })
+
+    return pd.DataFrame(future_rows), val_metrics
+
+
+def update_daily_admissions_forecast(
+    engine: Engine,
+    cinema_key: int,
+    *,
+    horizon_days: int = FUTURE_HORIZON_DAYS,
+    reference_date: Optional[date] = None,
+    min_days: int = MIN_DAILY_REPORT_DAYS,
+    max_stale_days: int = MAX_DAILY_REPORT_STALE_DAYS,
+) -> Dict[str, Any]:
+    """
+    Quy trình dự báo 14 ngày sau khi lưu báo cáo cuối ngày:
+    - Kiểm tra đủ dữ liệu mới và đủ dài.
+    - Nếu chưa đủ dữ liệu: trả về INSUFFICIENT_DATA, không tạo dự báo giả, không xóa dự báo cũ.
+    - Nếu đủ dữ liệu: huấn luyện theo thời gian động, lưu forecast_result (metric_type='admissions'),
+      không đụng vào metric_type='tickets' của nghiên cứu cũ.
+    """
+    ensure_forecast_tables(engine)
+    df = load_daily_manager_admissions(engine, cinema_key)
+    readiness = check_daily_admissions_readiness(
+        df,
+        reference_date=reference_date,
+        min_days=min_days,
+        max_stale_days=max_stale_days,
+    )
+    if not readiness["ready"]:
+        return {
+            "status": "INSUFFICIENT_DATA",
+            "cinema_key": int(cinema_key),
+            "days_available": readiness["days_available"],
+            "min_days": readiness["min_days"],
+            "latest_date": readiness["latest_date"],
+            "reason": readiness["reason"],
+        }
+
+    try:
+        future_df, val_metrics = _train_and_rollout_daily_admissions(df, horizon_days=horizon_days)
+        now = datetime.now()
+        with engine.begin() as conn:
+            conn.execute(
+                text("""
+                    DELETE FROM cinema_dw.forecast_result
+                    WHERE cinema_key = :ck
+                      AND metric_type = 'admissions'
+                      AND is_test = FALSE
+                """),
+                {"ck": int(cinema_key)},
+            )
+            for _, row in future_df.iterrows():
+                conn.execute(
+                    text("""
+                        INSERT INTO cinema_dw.forecast_result (
+                            target_date, cinema_key, time_slot, model_name, metric_type,
+                            yhat, yhat_lower, yhat_upper, is_test, created_at
+                        ) VALUES (
+                            :target_date, :cinema_key, :time_slot, :model_name, :metric_type,
+                            :yhat, :yhat_lower, :yhat_upper, :is_test, :created_at
+                        )
+                    """),
+                    {**row.to_dict(), "created_at": now},
+                )
+            for m_name, m_val in val_metrics.items():
+                conn.execute(
+                    text("""
+                        INSERT INTO cinema_dw.model_metrics (
+                            model_name, model_version, metric_name, metric_value, params, evaluated_at
+                        ) VALUES (
+                            'daily_admissions_xgb', 'v1.0-daily', :metric_name, :metric_value,
+                            CAST(:params AS JSONB), :evaluated_at
+                        )
+                    """),
+                    {
+                        "metric_name": m_name,
+                        "metric_value": float(m_val),
+                        "params": json.dumps({
+                            "cinema_key": int(cinema_key),
+                            "metric_type": "admissions",
+                            "days_used": len(df),
+                            "latest_date": readiness["latest_date"].isoformat(),
+                        }),
+                        "evaluated_at": now,
+                    },
+                )
+
+        return {
+            "status": "UPDATED",
+            "cinema_key": int(cinema_key),
+            "model_name": "daily_admissions_xgb",
+            "metric_type": "admissions",
+            "days_used": len(df),
+            "forecast_start": future_df["target_date"].min(),
+            "forecast_end": future_df["target_date"].max(),
+            "val_metrics": val_metrics,
+        }
+    except Exception as exc:
+        logger.exception("Lỗi khi cập nhật dự báo lượt khách hằng ngày")
+        return {
+            "status": "ERROR",
+            "cinema_key": int(cinema_key),
+            "reason": str(exc),
+        }
