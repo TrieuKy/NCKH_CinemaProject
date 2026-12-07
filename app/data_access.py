@@ -121,39 +121,155 @@ def _date_range_params(start_date: date, end_date: date) -> dict:
 # A. KPI Daily
 # ---------------------------------------------------------------------------
 
+def _combined_kpi_cte(cinema_clause_dw: str, cinema_clause_mgr: str, source_mode: str = "COMBINED") -> str:
+    """
+    Sinh CTE tổng hợp KPI theo ngày × rạp có chống cộng trùng:
+    - 'COMBINED': ưu tiên daily_manager_report nếu tồn tại cùng (cinema_key, full_date),
+                  không cộng chồng với vw_daily_kpi.
+    - 'DW_ONLY': chỉ lấy dữ liệu giao dịch từ vw_daily_kpi.
+    - 'MANAGER_ONLY': chỉ lấy báo cáo cuối ngày từ daily_manager_report.
+    """
+    mode = str(source_mode or "COMBINED").strip().upper()
+    if mode == "DW_ONLY":
+        return f"""
+        WITH combined_kpi AS (
+            SELECT
+                k.full_date,
+                k.cinema_key,
+                k.cinema_name,
+                k.ticket_revenue_clean::NUMERIC AS ticket_revenue_clean,
+                k.fnb_revenue_clean::NUMERIC AS fnb_revenue_clean,
+                k.ticket_qty_clean::BIGINT AS ticket_qty_clean,
+                k.atp_clean::NUMERIC AS atp_clean,
+                NULL::INTEGER AS admit_target,
+                NULL::INTEGER AS capacity,
+                NULL::INTEGER AS concession_transactions,
+                'DW_TRANSACTION'::TEXT AS data_source,
+                FALSE AS has_dw_overlap
+            FROM cinema_dw.vw_daily_kpi k
+            WHERE k.full_date BETWEEN :start_date AND :end_date
+            {cinema_clause_dw}
+        )
+        """
+    if mode == "MANAGER_ONLY":
+        return f"""
+        WITH combined_kpi AS (
+            SELECT
+                r.report_date AS full_date,
+                r.cinema_key,
+                c.cinema_name,
+                r.bo_net::NUMERIC AS ticket_revenue_clean,
+                r.co_net::NUMERIC AS fnb_revenue_clean,
+                r.admit_actual::BIGINT AS ticket_qty_clean,
+                CASE WHEN r.admit_actual > 0 THEN r.bo_net::NUMERIC / r.admit_actual ELSE NULL END AS atp_clean,
+                r.admit_target,
+                r.capacity,
+                r.concession_transactions,
+                'MANAGER_REPORT'::TEXT AS data_source,
+                FALSE AS has_dw_overlap
+            FROM cinema_dw.daily_manager_report r
+            JOIN cinema_dw.dim_cinema c ON r.cinema_key = c.cinema_key
+            WHERE r.report_date BETWEEN :start_date AND :end_date
+            {cinema_clause_mgr}
+        )
+        """
+    # COMBINED: ưu tiên MANAGER_REPORT trên cặp (cinema_key, full_date) trùng để không cộng trùng
+    return f"""
+    WITH dw_part AS (
+        SELECT
+            k.full_date,
+            k.cinema_key,
+            k.cinema_name,
+            k.ticket_revenue_clean::NUMERIC AS ticket_revenue_clean,
+            k.fnb_revenue_clean::NUMERIC AS fnb_revenue_clean,
+            k.ticket_qty_clean::BIGINT AS ticket_qty_clean,
+            k.atp_clean::NUMERIC AS atp_clean
+        FROM cinema_dw.vw_daily_kpi k
+        WHERE k.full_date BETWEEN :start_date AND :end_date
+        {cinema_clause_dw}
+    ),
+    mgr_part AS (
+        SELECT
+            r.report_date AS full_date,
+            r.cinema_key,
+            c.cinema_name,
+            r.bo_net::NUMERIC AS ticket_revenue_clean,
+            r.co_net::NUMERIC AS fnb_revenue_clean,
+            r.admit_actual::BIGINT AS ticket_qty_clean,
+            CASE WHEN r.admit_actual > 0 THEN r.bo_net::NUMERIC / r.admit_actual ELSE NULL END AS atp_clean,
+            r.admit_target,
+            r.capacity,
+            r.concession_transactions
+        FROM cinema_dw.daily_manager_report r
+        JOIN cinema_dw.dim_cinema c ON r.cinema_key = c.cinema_key
+        WHERE r.report_date BETWEEN :start_date AND :end_date
+        {cinema_clause_mgr}
+    ),
+    combined_kpi AS (
+        SELECT
+            COALESCE(m.full_date, d.full_date) AS full_date,
+            COALESCE(m.cinema_key, d.cinema_key) AS cinema_key,
+            COALESCE(m.cinema_name, d.cinema_name) AS cinema_name,
+            COALESCE(m.ticket_revenue_clean, d.ticket_revenue_clean, 0) AS ticket_revenue_clean,
+            COALESCE(m.fnb_revenue_clean, d.fnb_revenue_clean, 0) AS fnb_revenue_clean,
+            COALESCE(m.ticket_qty_clean, d.ticket_qty_clean, 0) AS ticket_qty_clean,
+            CASE WHEN m.full_date IS NOT NULL THEN m.atp_clean ELSE d.atp_clean END AS atp_clean,
+            m.admit_target,
+            m.capacity,
+            m.concession_transactions,
+            CASE WHEN m.full_date IS NOT NULL THEN 'MANAGER_REPORT'::TEXT ELSE 'DW_TRANSACTION'::TEXT END AS data_source,
+            (m.full_date IS NOT NULL AND d.full_date IS NOT NULL) AS has_dw_overlap
+        FROM dw_part d
+        FULL OUTER JOIN mgr_part m
+          ON d.cinema_key = m.cinema_key AND d.full_date = m.full_date
+    )
+    """
+
+
 @st.cache_data(ttl=300, show_spinner=False)
 def load_daily_kpi(
     cinema_key: Optional[int],
     start_date: date,
     end_date: date,
     source_filter: Optional[str] = None,
+    source_mode: str = "COMBINED",
 ) -> pd.DataFrame:
     """
-    Tải KPI theo ngày từ vw_daily_kpi (ticket_revenue_clean, fnb_revenue_clean, atp_clean, ticket_qty_clean).
-    source_filter: 'MOCK', 'MANUAL', hoặc None (tất cả).
-    Lưu ý: vw_daily_kpi không có cột source, nên source_filter ở đây chỉ ghi chú mà không ảnh hưởng kết quả
-    — hiển thị cảnh báo nếu người dùng lọc source.
+    Tải KPI theo ngày kết hợp chống cộng trùng giữa vw_daily_kpi và daily_manager_report.
+    source_mode: 'COMBINED' (mặc định, ưu tiên báo cáo quản lý nếu trùng ngày), 'DW_ONLY', 'MANAGER_ONLY'.
     """
     try:
         eng = _engine()
-        cinema_clause = "AND k.cinema_key = :cinema_key" if cinema_key is not None else ""
-        params = _date_range_params(start_date, end_date)
+        effective_mode = source_mode
+        if source_filter == "MANUAL":
+            effective_mode = "MANAGER_ONLY"
+        elif source_filter == "MOCK":
+            effective_mode = "DW_ONLY"
+
+        cinema_clause_dw = "AND k.cinema_key = :cinema_key" if cinema_key is not None else ""
+        cinema_clause_mgr = "AND r.cinema_key = :cinema_key" if cinema_key is not None else ""
+        params: dict[str, Any] = {"start_date": start_date, "end_date": end_date}
         if cinema_key is not None:
             params["cinema_key"] = cinema_key
 
+        cte_sql = _combined_kpi_cte(cinema_clause_dw, cinema_clause_mgr, effective_mode)
         sql = text(f"""
+            {cte_sql}
             SELECT
-                k.full_date,
-                k.cinema_key,
-                k.cinema_name,
-                k.ticket_revenue_clean,
-                k.fnb_revenue_clean,
-                k.ticket_qty_clean,
-                k.atp_clean
-            FROM cinema_dw.vw_daily_kpi k
-            WHERE k.date_key BETWEEN :start_key AND :end_key
-            {cinema_clause}
-            ORDER BY k.full_date, k.cinema_key
+                full_date,
+                cinema_key,
+                cinema_name,
+                ticket_revenue_clean,
+                fnb_revenue_clean,
+                ticket_qty_clean,
+                atp_clean,
+                admit_target,
+                capacity,
+                concession_transactions,
+                data_source,
+                has_dw_overlap
+            FROM combined_kpi
+            ORDER BY full_date, cinema_key
         """)
         with eng.connect() as conn:
             df = pd.read_sql(sql, conn, params=params)
@@ -166,34 +282,94 @@ def load_daily_kpi(
 
 
 @st.cache_data(ttl=300, show_spinner=False)
+def load_kpi_by_period(
+    cinema_key: Optional[int],
+    start_date: date,
+    end_date: date,
+    granularity: str = "day",
+    source_mode: str = "COMBINED",
+) -> pd.DataFrame:
+    """
+    Tổng hợp KPI bằng SQL theo granularity ('day', 'week', 'month', 'year')
+    để tránh tải 365+ điểm chi tiết vào biểu đồ.
+    """
+    gran_map = {
+        "day": "day",
+        "week": "week",
+        "month": "month",
+        "year": "year",
+    }
+    trunc_unit = gran_map.get(str(granularity).lower(), "day")
+    try:
+        eng = _engine()
+        cinema_clause_dw = "AND k.cinema_key = :cinema_key" if cinema_key is not None else ""
+        cinema_clause_mgr = "AND r.cinema_key = :cinema_key" if cinema_key is not None else ""
+        params: dict[str, Any] = {"start_date": start_date, "end_date": end_date}
+        if cinema_key is not None:
+            params["cinema_key"] = cinema_key
+
+        cte_sql = _combined_kpi_cte(cinema_clause_dw, cinema_clause_mgr, source_mode)
+        sql = text(f"""
+            {cte_sql}
+            SELECT
+                DATE_TRUNC('{trunc_unit}', full_date)::DATE AS period_date,
+                SUM(ticket_revenue_clean) AS ticket_revenue_clean,
+                SUM(fnb_revenue_clean) AS fnb_revenue_clean,
+                SUM(ticket_revenue_clean + fnb_revenue_clean) AS total_revenue_clean,
+                SUM(ticket_qty_clean) AS ticket_qty_clean,
+                CASE WHEN SUM(ticket_qty_clean) > 0
+                     THEN SUM(ticket_revenue_clean)::NUMERIC / SUM(ticket_qty_clean)
+                     ELSE NULL END AS atp_clean,
+                COUNT(DISTINCT full_date) AS active_days
+            FROM combined_kpi
+            GROUP BY DATE_TRUNC('{trunc_unit}', full_date)::DATE
+            ORDER BY period_date
+        """)
+        with eng.connect() as conn:
+            df = pd.read_sql(sql, conn, params=params)
+        if not df.empty:
+            df["period_date"] = pd.to_datetime(df["period_date"]).dt.date
+        return df
+    except Exception:
+        logger.exception("Error loading KPI by period")
+        return _error_df("Không thể tổng hợp KPI theo kỳ từ cơ sở dữ liệu.")
+
+
+@st.cache_data(ttl=300, show_spinner=False)
 def load_kpi_summary(
     cinema_key: Optional[int],
     start_date: date,
     end_date: date,
+    source_mode: str = "COMBINED",
 ) -> dict[str, Any]:
     """
-    Tổng hợp KPI cho KPI Cards: tổng doanh thu vé, F&B, số vé, ATP, số ngày có giao dịch.
+    Tổng hợp KPI cho KPI Cards: tổng doanh thu vé, F&B, số vé, ATP, số ngày có dữ liệu.
+    Chống cộng trùng giữa DW và Báo cáo quản lý.
     Phân biệt rõ status='OK', 'NO_DATA', và 'ERROR'.
     """
     try:
         eng = _engine()
-        cinema_clause = "AND k.cinema_key = :cinema_key" if cinema_key is not None else ""
-        params = _date_range_params(start_date, end_date)
+        cinema_clause_dw = "AND k.cinema_key = :cinema_key" if cinema_key is not None else ""
+        cinema_clause_mgr = "AND r.cinema_key = :cinema_key" if cinema_key is not None else ""
+        params: dict[str, Any] = {"start_date": start_date, "end_date": end_date}
         if cinema_key is not None:
             params["cinema_key"] = cinema_key
 
+        cte_sql = _combined_kpi_cte(cinema_clause_dw, cinema_clause_mgr, source_mode)
         sql = text(f"""
+            {cte_sql}
             SELECT
-                SUM(k.ticket_revenue_clean) AS ticket_revenue_clean,
-                SUM(k.fnb_revenue_clean)    AS fnb_revenue_clean,
-                SUM(k.ticket_qty_clean)     AS ticket_qty_clean,
-                CASE WHEN SUM(k.ticket_qty_clean) > 0
-                     THEN SUM(k.ticket_revenue_clean)::NUMERIC / SUM(k.ticket_qty_clean)
+                SUM(ticket_revenue_clean) AS ticket_revenue_clean,
+                SUM(fnb_revenue_clean)    AS fnb_revenue_clean,
+                SUM(ticket_qty_clean)     AS ticket_qty_clean,
+                CASE WHEN SUM(ticket_qty_clean) > 0
+                     THEN SUM(ticket_revenue_clean)::NUMERIC / SUM(ticket_qty_clean)
                      ELSE NULL END AS atp_clean,
-                COUNT(DISTINCT k.full_date) AS data_days
-            FROM cinema_dw.vw_daily_kpi k
-            WHERE k.date_key BETWEEN :start_key AND :end_key
-            {cinema_clause}
+                COUNT(DISTINCT full_date) AS data_days,
+                COUNT(*) FILTER (WHERE data_source = 'MANAGER_REPORT') AS manager_report_rows,
+                COUNT(*) FILTER (WHERE data_source = 'DW_TRANSACTION') AS dw_rows,
+                COUNT(*) FILTER (WHERE has_dw_overlap) AS overlap_rows
+            FROM combined_kpi
         """)
         with eng.connect() as conn:
             row = conn.execute(sql, params).fetchone()
@@ -206,6 +382,9 @@ def load_kpi_summary(
                 "ticket_qty_clean": 0,
                 "atp_clean": None,
                 "data_days": 0,
+                "manager_report_rows": 0,
+                "dw_rows": 0,
+                "overlap_rows": 0,
             }
         return {
             "status": "OK",
@@ -214,6 +393,9 @@ def load_kpi_summary(
             "ticket_qty_clean":     int(row[2] or 0),
             "atp_clean":            float(row[3]) if row[3] is not None else None,
             "data_days":            data_days,
+            "manager_report_rows":  int(row[5] or 0),
+            "dw_rows":              int(row[6] or 0),
+            "overlap_rows":         int(row[7] or 0),
         }
     except Exception:
         logger.exception("Error loading KPI summary")
@@ -411,15 +593,25 @@ def load_anomaly_summary(
 
 
 @st.cache_data(ttl=300, show_spinner=False)
-def load_data_date_range() -> tuple[Optional[date], Optional[date]]:
-    """Trả về (min_date, max_date) có dữ liệu trong vw_daily_kpi."""
+def load_data_date_range(source_mode: str = "COMBINED") -> tuple[Optional[date], Optional[date]]:
+    """Trả về (min_date, max_date) có dữ liệu từ vw_daily_kpi và/hoặc daily_manager_report."""
     try:
         eng = _engine()
+        mode = str(source_mode or "COMBINED").strip().upper()
+        if mode == "DW_ONLY":
+            sql = text("SELECT MIN(full_date), MAX(full_date) FROM cinema_dw.vw_daily_kpi")
+        elif mode == "MANAGER_ONLY":
+            sql = text("SELECT MIN(report_date), MAX(report_date) FROM cinema_dw.daily_manager_report")
+        else:
+            sql = text("""
+                SELECT MIN(dt), MAX(dt) FROM (
+                    SELECT full_date AS dt FROM cinema_dw.vw_daily_kpi
+                    UNION ALL
+                    SELECT report_date AS dt FROM cinema_dw.daily_manager_report
+                ) u
+            """)
         with eng.connect() as conn:
-            row = conn.execute(text("""
-                SELECT MIN(full_date), MAX(full_date)
-                FROM cinema_dw.vw_daily_kpi
-            """)).fetchone()
+            row = conn.execute(sql).fetchone()
         if row and row[0]:
             return (
                 row[0].date() if hasattr(row[0], "date") else row[0],
@@ -428,6 +620,155 @@ def load_data_date_range() -> tuple[Optional[date], Optional[date]]:
     except Exception:
         pass
     return None, None
+
+
+@st.cache_data(ttl=120, show_spinner=False)
+def load_operational_overview(cinema_key: Optional[int] = None) -> dict[str, Any]:
+    """
+    Tổng hợp trạng thái vận hành cho Trang chủ Quản lý (Home Operational Cockpit):
+    - Ngày có dữ liệu mới nhất (từ daily_manager_report hoặc vw_daily_kpi).
+    - Báo cáo cuối ngày hôm nay đã nhập hay chưa.
+    - Doanh thu vé, bắp nước, lượt khách, lấp đầy, đạt mục tiêu của ngày mới nhất.
+    - Trạng thái dự báo 14 ngày (hợp lệ / hết hạn / chưa đủ dữ liệu).
+    - Số vấn đề cần chú ý (DSS / bất thường).
+    - Thời điểm cập nhật đánh giá Google Maps mới nhất.
+    """
+    today = date.today()
+    out: dict[str, Any] = {
+        "status": "OK",
+        "today": today,
+        "latest_date": None,
+        "latest_source": None,
+        "ticket_revenue": 0.0,
+        "fnb_revenue": 0.0,
+        "admissions": 0,
+        "occupancy": None,
+        "target_achievement": None,
+        "today_reports_count": 0,
+        "today_report_submitted": False,
+        "forecast_max_date": None,
+        "forecast_valid": False,
+        "forecast_status_label": "Chưa có dự báo",
+        "issues_count": 0,
+        "latest_review_sync": None,
+    }
+    try:
+        eng = _engine()
+        cinema_clause_mgr = "AND cinema_key = :cinema_key" if cinema_key is not None else ""
+        cinema_clause_dw = "AND cinema_key = :cinema_key" if cinema_key is not None else ""
+        params: dict[str, Any] = {"today": today}
+        if cinema_key is not None:
+            params["cinema_key"] = int(cinema_key)
+
+        with eng.connect() as conn:
+            # 1. Ngày mới nhất từ daily_manager_report hoặc vw_daily_kpi
+            latest_mgr = conn.execute(
+                text(f"SELECT MAX(report_date) FROM cinema_dw.daily_manager_report WHERE 1=1 {cinema_clause_mgr}"),
+                params,
+            ).scalar()
+            latest_dw = conn.execute(
+                text(f"SELECT MAX(full_date) FROM cinema_dw.vw_daily_kpi WHERE 1=1 {cinema_clause_dw}"),
+                params,
+            ).scalar()
+
+            if latest_mgr and (not latest_dw or latest_mgr >= latest_dw):
+                latest_d = latest_mgr.date() if hasattr(latest_mgr, "date") else latest_mgr
+                out["latest_date"] = latest_d
+                out["latest_source"] = "MANAGER_REPORT"
+                row = conn.execute(
+                    text(f"""
+                        SELECT COALESCE(SUM(bo_net), 0), COALESCE(SUM(co_net), 0),
+                               COALESCE(SUM(admit_actual), 0), COALESCE(SUM(capacity), 0),
+                               COALESCE(SUM(admit_target), 0)
+                        FROM cinema_dw.daily_manager_report
+                        WHERE report_date = :d {cinema_clause_mgr}
+                    """),
+                    {**params, "d": latest_d},
+                ).fetchone()
+                if row:
+                    bo, co, act, cap, tgt = float(row[0]), float(row[1]), int(row[2]), int(row[3]), int(row[4])
+                    out["ticket_revenue"] = bo
+                    out["fnb_revenue"] = co
+                    out["admissions"] = act
+                    out["occupancy"] = (act / cap) if cap > 0 else None
+                    out["target_achievement"] = (act / tgt) if tgt > 0 else None
+            elif latest_dw:
+                latest_d = latest_dw.date() if hasattr(latest_dw, "date") else latest_dw
+                out["latest_date"] = latest_d
+                out["latest_source"] = "DW_TRANSACTION"
+                row = conn.execute(
+                    text(f"""
+                        SELECT COALESCE(SUM(ticket_revenue_clean), 0),
+                               COALESCE(SUM(fnb_revenue_clean), 0),
+                               COALESCE(SUM(ticket_qty_clean), 0)
+                        FROM cinema_dw.vw_daily_kpi
+                        WHERE full_date = :d {cinema_clause_dw}
+                    """),
+                    {**params, "d": latest_d},
+                ).fetchone()
+                if row:
+                    out["ticket_revenue"] = float(row[0])
+                    out["fnb_revenue"] = float(row[1])
+                    out["admissions"] = int(row[2])
+
+            # 2. Báo cáo hôm nay đã nhập chưa
+            today_cnt = conn.execute(
+                text(f"""
+                    SELECT COUNT(*) FROM cinema_dw.daily_manager_report
+                    WHERE report_date = :today {cinema_clause_mgr}
+                """),
+                params,
+            ).scalar() or 0
+            out["today_reports_count"] = int(today_cnt)
+            out["today_report_submitted"] = int(today_cnt) > 0
+
+            # 3. Trạng thái dự báo (tương lai gần nhất)
+            fc_max = conn.execute(
+                text(f"""
+                    SELECT MAX(target_date) FROM cinema_dw.forecast_result
+                    WHERE is_test = FALSE {cinema_clause_dw}
+                """),
+                params,
+            ).scalar()
+            if fc_max:
+                fc_d = fc_max.date() if hasattr(fc_max, "date") else fc_max
+                out["forecast_max_date"] = fc_d
+                if fc_d >= today:
+                    out["forecast_valid"] = True
+                    out["forecast_status_label"] = f"Hợp lệ đến {fc_d.strftime('%d/%m/%Y')}"
+                else:
+                    out["forecast_valid"] = False
+                    out["forecast_status_label"] = f"Đã hết hạn (tới {fc_d.strftime('%d/%m/%Y')})"
+
+            # 4. Số vấn đề cần chú ý (suất chiếu bất thường trong 7 ngày cuối có dữ liệu)
+            ref_end = out["latest_date"] or today
+            ref_start = ref_end - timedelta(days=6)
+            anom_cnt = conn.execute(
+                text("""
+                    SELECT COUNT(*)
+                    FROM cinema_dw.vw_anomaly_showtime an
+                    JOIN cinema_dw.dim_cinema dc ON an.cinema_name = dc.cinema_name
+                    WHERE an.is_anomaly_showtime = TRUE
+                      AND an.date_key BETWEEN :s_key AND :e_key
+                      AND (:ck IS NULL OR dc.cinema_key = :ck)
+                """),
+                {
+                    "s_key": int(ref_start.strftime("%Y%m%d")),
+                    "e_key": int(ref_end.strftime("%Y%m%d")),
+                    "ck": int(cinema_key) if cinema_key is not None else None,
+                },
+            ).scalar() or 0
+            out["issues_count"] = int(anom_cnt)
+
+            # 5. Đánh giá Google Maps mới nhất
+            rev_sync = conn.execute(
+                text("SELECT MAX(finished_at) FROM cinema_dw.review_import_log WHERE status IN ('SUCCESS', 'PARTIAL')")
+            ).scalar()
+            out["latest_review_sync"] = rev_sync
+    except Exception:
+        logger.exception("Error loading operational overview")
+        out["status"] = "ERROR"
+    return out
 
 
 # ---------------------------------------------------------------------------
