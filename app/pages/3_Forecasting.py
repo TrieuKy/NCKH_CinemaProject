@@ -250,9 +250,9 @@ if fc_meta["is_operational_ready"] and not fc_df.empty:
     section_header("Dự báo lượng khách 14 ngày tới", icon="📈")
     target_df = admissions_fc if not admissions_fc.empty else fc_df
     if not admissions_fc.empty:
-        notice("Nguồn dự báo: **Lượt khách hằng ngày (`admissions`)** từ Báo cáo cuối ngày.", type="info")
+        notice("Nguồn dự báo: <strong>Lượt khách hằng ngày</strong> từ Báo cáo cuối ngày.", type="info")
     else:
-        notice("Nguồn dự báo: **Số vé bán theo khung giờ (`tickets`)** từ dữ liệu giao dịch.", type="info")
+        notice("Nguồn dự báo: <strong>Số vé bán theo khung giờ</strong> từ dữ liệu giao dịch.", type="info")
     target_col = target_df["target_date"].apply(lambda x: x.date() if isinstance(x, pd.Timestamp) else x)
     valid_fc = target_df[
         (~target_df["is_test"])
