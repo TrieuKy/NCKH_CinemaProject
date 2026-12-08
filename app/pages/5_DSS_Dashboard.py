@@ -39,7 +39,7 @@ from app.ui.components import (
 )
 from app.ui.charts import apply_chart_theme
 from app.ui.format import format_date
-from app.data_access import CINEMA_MAP, get_db_engine
+from app.data_access import CINEMA_MAP, get_db_engine, load_ticket_audit_summary
 
 # ---------------------------------------------------------------------------
 setup_page("Đề xuất cải thiện — Cinema Analytics", "💡")
@@ -266,6 +266,74 @@ attn.append("Hệ thống không tự động thực thi bất kỳ thay đổi 
 attention_box(attn, title="Điều gì cần chú ý?", level="warning" if urgent_count > 0 else "info")
 
 # ---------------------------------------------------------------------------
+# SUẤT CHIẾU CẦN KIỂM TRA DỮ LIỆU BÁN VÉ (G.11.2 / SECTION 3)
+# ---------------------------------------------------------------------------
+section_header("Suất chiếu cần kiểm tra dữ liệu bán vé", icon="🔎")
+audit_res = load_ticket_audit_summary(dss_cinema_key)
+if audit_res.get("status") == "OK":
+    asym = audit_res.get("summary", {})
+    x_showtimes = int(asym.get("review_required_showtimes") or 0)
+    y_txns = int(asym.get("needs_review_txns") or 0) + int(asym.get("confirmed_error_txns") or 0)
+    z_txns = int(asym.get("affected_showtime_total_txns") or 0)
+    confirmed_err = int(asym.get("confirmed_error_txns") or 0)
+    needs_rev = int(asym.get("needs_review_txns") or 0)
+    valid_promo = int(asym.get("valid_promotion_txns") or 0)
+    impact_vnd = float(asym.get("estimated_impact_vnd") or 0.0)
+
+    p1, p2 = st.columns(2)
+    with p1:
+        with st.container(border=True):
+            st.markdown("**PHÁT HIỆN**")
+            st.markdown(f"Có **{x_showtimes:,} suất chiếu** cần kiểm tra trong khoảng thời gian dữ liệu hiện có.")
+            st.caption(
+                f"Trong đó có **{int(asym.get('confirmed_error_showtimes') or 0):,} suất** ghi nhận lỗi dữ liệu cần đối soát ngay "
+                f"(dữ liệu lịch sử phần lớn là dữ liệu mô phỏng nghiên cứu, không mặc định là sự cố vận hành thực tế)."
+            )
+        with st.container(border=True):
+            st.markdown("**MỨC ĐỘ ẢNH HƯỞNG**")
+            st.markdown(f"**{y_txns:,} trên {z_txns:,} giao dịch** thuộc các suất chiếu liên quan cần kiểm tra.")
+            st.caption(
+                f"Xác nhận lỗi: **{confirmed_err:,}** | Cần xác minh: **{needs_rev:,}** | "
+                f"Khuyến mãi hợp lệ: **{valid_promo:,}** | Giá trị cần đối soát ước tính: **{impact_vnd:,.0f} đ**."
+            )
+    with p2:
+        with st.container(border=True):
+            st.markdown("**VÌ SAO?**")
+            st.markdown(
+                f"**{y_txns:,} giao dịch** cần được xác minh, bao gồm các trường hợp giá vé bằng 0 chưa rõ chương trình áp dụng, "
+                "doanh thu chưa khớp hoặc số lượng vé cao bất thường."
+            )
+        with st.container(border=True):
+            st.markdown("**VIỆC NÊN LÀM**")
+            st.markdown(
+                "- Đối chiếu báo cáo POS.\n"
+                "- Kiểm tra voucher và chương trình đổi điểm.\n"
+                "- Kiểm tra giao dịch đoàn.\n"
+                "- Xác nhận chênh lệch doanh thu.\n"
+                "- Ghi nhận kết quả xác minh."
+            )
+
+    showtime_df = audit_res.get("showtimes")
+    if isinstance(showtime_df, pd.DataFrame) and not showtime_df.empty:
+        with st.expander("📋 Chi tiết suất chiếu cần kiểm tra (ưu tiên theo mức độ ảnh hưởng)", expanded=False):
+            disp_df = showtime_df.rename(columns={
+                "cinema_name": "Rạp",
+                "full_date": "Ngày chiếu",
+                "movie_title": "Phim",
+                "time_of_day": "Giờ chiếu",
+                "room_name": "Phòng chiếu",
+                "total_txns": "Tổng giao dịch",
+                "needs_review_txns": "Cần xác minh",
+                "confirmed_error_txns": "Lỗi xác nhận",
+                "valid_promotion_txns": "KM hợp lệ",
+                "estimated_impact_vnd": "Giá trị ảnh hưởng (VND)",
+                "severity_level": "Mức ưu tiên",
+            })
+            data_table(disp_df, download_name="suat_chieu_can_kiem_tra.csv", key="dss_audit_showtimes", max_rows=30)
+elif audit_res.get("status") == "ERROR":
+    st.warning("⚠️ Không thể tải chi tiết kiểm tra dữ liệu bán vé từ cơ sở dữ liệu.")
+
+# ---------------------------------------------------------------------------
 # DANH SÁCH ĐỀ XUẤT CHO QUẢN LÝ
 # ---------------------------------------------------------------------------
 section_header("Danh sách việc nên xem xét", icon="📋")
@@ -440,3 +508,16 @@ with st.expander("🔬 Thông tin kỹ thuật & kiểm định (dành cho nghi�
         })
     if rows:
         data_table(pd.DataFrame(rows), download_name="dss_decisions.csv", key="dss_export", max_rows=50)
+    if audit_res.get("status") == "OK":
+        asym = audit_res.get("summary", {})
+        st.markdown("**Đối chiếu phân loại giao dịch vé (Gốc nghiên cứu vs. Tầng kiểm tra G.11.2):**")
+        st.json({
+            "raw_anomaly_txns": asym.get("raw_anomaly_txns", 0),
+            "raw_anomaly_showtimes": asym.get("raw_anomaly_showtimes", 0),
+            "valid_promotion_txns": asym.get("valid_promotion_txns", 0),
+            "needs_review_txns": asym.get("needs_review_txns", 0),
+            "confirmed_error_txns": asym.get("confirmed_error_txns", 0),
+            "verified_normal_txns": asym.get("verified_normal_txns", 0),
+            "review_required_showtimes": asym.get("review_required_showtimes", 0),
+            "raw_definitions": "price_zero, revenue_mismatch, qty_spike (is_anomaly=1 trên fact_ticket / vw_anomaly_showtime)",
+        })

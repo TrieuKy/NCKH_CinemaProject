@@ -754,7 +754,7 @@ def evaluate_kpi_rules(
                 if anom_pct >= cfg["kpi_anom_showtime_pct_high"]:
                     eff_sev, eff_title, freshness, stale_notes = _apply_freshness_policy(
                         "HIGH",
-                        f"[{cinema_name}] {anom_pct:.1f}% suất chiếu có giao dịch bất thường",
+                        f"[{cinema_name}] {anom_pct:.1f}% suất chiếu cần kiểm tra dữ liệu bán vé",
                         a_max or max_date.isoformat(),
                         ref_date,
                         cfg["max_stale_days"],

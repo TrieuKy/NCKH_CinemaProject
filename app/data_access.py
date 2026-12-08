@@ -614,6 +614,36 @@ def load_anomaly_summary(
 
 
 @st.cache_data(ttl=300, show_spinner=False)
+def load_ticket_audit_summary(
+    cinema_key: Optional[int],
+    start_date: Optional[date] = None,
+    end_date: Optional[date] = None,
+) -> dict[str, Any]:
+    """
+    Tải thống kê phân loại giao dịch vé theo bằng chứng (G.11.2)
+    từ `core.ticket_audit.load_reclassified_ticket_summary`.
+    """
+    try:
+        from core.ticket_audit import load_reclassified_ticket_summary
+
+        eng = _engine()
+        return load_reclassified_ticket_summary(
+            eng,
+            cinema_key=cinema_key,
+            start_date=start_date,
+            end_date=end_date,
+        )
+    except Exception:
+        logger.exception("Error loading reclassified ticket audit summary")
+        return {
+            "status": "ERROR",
+            "summary": {},
+            "showtimes": pd.DataFrame(),
+            "error": "Không thể tải dữ liệu kiểm tra vé từ cơ sở dữ liệu.",
+        }
+
+
+@st.cache_data(ttl=300, show_spinner=False)
 def load_data_date_range(source_mode: str = "COMBINED") -> tuple[Optional[date], Optional[date]]:
     """Trả về (min_date, max_date) có dữ liệu từ vw_daily_kpi và/hoặc daily_manager_report."""
     try:
