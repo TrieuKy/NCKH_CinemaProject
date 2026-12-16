@@ -62,8 +62,8 @@ def recommend(current, reference, *, comparable=False, targets=None,
         if not found: add('SPP','SPP_DIAGNOSE','HOLD','SPP thấp nhưng chưa xác định được cơ hội bán hàng đáng tin cậy.','Kiểm tra cơ cấu và giá trị hóa đơn; chưa tăng offer đại trà.','SPP và Average Basket.')
     else: add('SPP','SPP_MONITOR','MONITOR','Chưa ghi nhận mức giảm vượt ngưỡng hoặc thiếu mục tiêu hợp lệ.','Theo dõi, không tăng offer chỉ để đạt tỷ lệ.','SPP.')
     if gap('admits_proxy'):
-        add('ADMITS','ADMITS_DEMAND','CHECK_CONTEXT','Số vé sạch thấp hơn mục tiêu hoặc kỳ tương đương.','Kiểm tra nhu cầu theo phim, số suất, ghế còn trống và phối hợp marketing nếu phù hợp.','Vé sạch, số suất và hiệu quả truyền thông.',1)
-    else: add('ADMITS','ADMITS_MONITOR','MONITOR','Chưa ghi nhận mức giảm vượt ngưỡng.','Theo dõi lượt vé và lịch chiếu.','Vé sạch.')
+        add('ADMITS','ADMITS_DEMAND','CHECK_CONTEXT','Số vé ghi nhận hợp lệ thấp hơn mục tiêu hoặc kỳ tương đương.','Kiểm tra nhu cầu theo phim, số suất, ghế còn trống và phối hợp marketing nếu phù hợp.','Số vé ghi nhận, số suất và hiệu quả truyền thông.',1)
+    else: add('ADMITS','ADMITS_MONITOR','MONITOR','Chưa ghi nhận mức giảm vượt ngưỡng.','Theo dõi lượt vé và lịch chiếu.','Số vé ghi nhận.')
     if occupancy is None:
         add('OCCUPANCY','OCC_UNKNOWN','HOLD','Chưa xác minh sức chứa và toàn bộ lịch chiếu, kể cả suất không bán vé.','Bổ sung dữ liệu lịch chiếu trước khi đánh giá.','Ghế bán / ghế khả dụng.')
     else:

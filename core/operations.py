@@ -15,16 +15,29 @@ RATIOS = {
     'fnb_anomaly_rate': ('fnb_anomaly_lines', 'fnb_lines_raw'),
 }
 COMPONENTS = tuple(sorted({k for pair in RATIOS.values() for k in pair} | {'reference_upgrade_revenue'}))
+OPTIONAL_COMPONENTS = (
+    'recorded_tickets',
+    'paid_tickets',
+    'zero_price_tickets',
+    'confirmed_error_ticket_txns',
+    'needs_review_ticket_txns',
+)
 
 
 def aggregate_kpis(rows):
-    totals = {k: Decimal(0) for k in COMPONENTS}
+    totals = {k: Decimal(0) for k in COMPONENTS + OPTIONAL_COMPONENTS}
     for row in rows:
         for k in COMPONENTS:
             value = Decimal(str(row[k]))
             if not value.is_finite() or value < 0:
                 raise ValueError(f'Invalid KPI component: {k}')
             totals[k] += value
+        for k in OPTIONAL_COMPONENTS:
+            if k in row and row[k] is not None:
+                value = Decimal(str(row[k]))
+                if not value.is_finite() or value < 0:
+                    raise ValueError(f'Invalid KPI component: {k}')
+                totals[k] += value
     for name, (a, b) in RATIOS.items():
         totals[name] = totals[a] / totals[b] if totals[b] else None
     return totals

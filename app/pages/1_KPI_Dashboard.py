@@ -437,7 +437,7 @@ with st.expander("🔬 Thông tin kỹ thuật & kiểm định (dành cho nghi�
                     name=cname,
                 ))
             fig_qty.update_layout(barmode="stack")
-            apply_chart_theme(fig_qty, title="Số vé sạch theo ngày (is_anomaly=0)", height=300, x_title="Ngày", y_title="Vé")
+            apply_chart_theme(fig_qty, title="Số vé ghi nhận hợp lệ theo ngày (quy tắc V1)", height=300, x_title="Ngày", y_title="Vé")
             st.plotly_chart(fig_qty, use_container_width=True)
 
     with col_b2:

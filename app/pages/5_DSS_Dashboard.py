@@ -514,10 +514,11 @@ with st.expander("🔬 Thông tin kỹ thuật & kiểm định (dành cho nghi�
         st.json({
             "raw_anomaly_txns": asym.get("raw_anomaly_txns", 0),
             "raw_anomaly_showtimes": asym.get("raw_anomaly_showtimes", 0),
+            "no_anomaly_detected_txns": asym.get("no_anomaly_detected_txns", 0),
+            "discount_math_matched_txns": asym.get("discount_math_matched_txns", 0),
             "valid_promotion_txns": asym.get("valid_promotion_txns", 0),
             "needs_review_txns": asym.get("needs_review_txns", 0),
             "confirmed_error_txns": asym.get("confirmed_error_txns", 0),
-            "verified_normal_txns": asym.get("verified_normal_txns", 0),
             "review_required_showtimes": asym.get("review_required_showtimes", 0),
             "raw_definitions": "price_zero, revenue_mismatch, qty_spike (is_anomaly=1 trên fact_ticket / vw_anomaly_showtime)",
         })

@@ -84,7 +84,7 @@ def forecast_page(engine,user,ck):
     import pandas as pd
     st.header('Dự báo lượng vé — kết quả nghiên cứu đã lưu')
     rows,last=forecast_data(engine,user,ck)
-    st.caption(f'Ngày cuối nguồn vé sạch: {last or "Chưa xác định"}. Không dùng kết quả lưu làm dự báo vận hành hiện tại.')
+    st.caption(f'Ngày cuối dữ liệu suất chiếu đã lưu: {last or "Chưa xác định"}. Kết quả mô hình V1 được giữ nguyên để tái lập; không dùng làm dự báo vận hành hiện tại.')
     if not rows: st.info('Chưa có kết quả dự báo.'); return
     df=pd.DataFrame(rows)
     metric=st.selectbox('Đại lượng',sorted(df.metric_type.dropna().unique()),key='portal_fc_metric') if df.metric_type.notna().any() else None
@@ -124,15 +124,24 @@ def whatif_page(engine,user,ck,end,days):
     boost=st.slider('Thay đổi xác suất mua nhóm cân nhắc (điểm %)',-20,20,0,key='portal_wif_boost')
     if st.button('Tính kịch bản',key='portal_wif_run'):
         r=scenario(engine,user,ck,end,days,price_change_pct=price/100,volume_change_pct=volume/100,fnb_promo_discount_pct=disc/100,fnb_attach_boost_pp=boost/100)
-        st.caption('Giả định: 25% thường mua, 35% không mua, 40% cân nhắc; độ nhạy F&B 0,6; độ co giãn vé 0. Không phải tỷ lệ học từ dữ liệu.')
-        st.dataframe([{'Chỉ số':k,'Giá trị giả định':r['scenario_metrics'].get(k)} for k in ('ticket_revenue_clean','fnb_revenue_clean','total_revenue_clean','ticket_qty_clean','attach_rate')],hide_index=True)
+        st.caption('Giả định hành vi mô phỏng: 25% thường mua, 35% không mua, 40% cân nhắc; độ nhạy F&B 0,6; độ co giãn vé 0. Không phải tỷ lệ quan sát thực nghiệm.')
+        from app.operations_portal import fmt
+        metric_rows = [
+            ('ticket_revenue_clean', 'Doanh thu vé thuần', 'money'),
+            ('fnb_revenue_clean', 'Doanh thu bắp nước', 'money'),
+            ('total_revenue_clean', 'Tổng doanh thu thuần', 'money'),
+            ('ticket_qty_clean', 'Số vé ghi nhận hợp lệ', 'count'),
+            ('attach_rate', 'Tỷ lệ giao dịch có mua bắp nước', 'rate'),
+        ]
+        st.dataframe([{'Chỉ số': label, 'Giá trị giả định': fmt(r['scenario_metrics'].get(k), kind)} for k, label, kind in metric_rows], hide_index=True, use_container_width=True)
         for msg in r['assumptions']+r['limitations']+r['warnings']: st.caption(msg)
 
 
 def dss_page(engine,user,ck):
     import streamlit as st
-    st.header('DSS — kiểm tra lịch sử')
-    st.caption('Chỉ dùng luật RFM và chất lượng dữ liệu cũ; KPI F&B dùng Operations Hub. Không kết luận sai phạm từ cờ bất thường.')
+    from core.ticket_audit import load_reclassified_ticket_summary
+    st.header('DSS và kiểm tra dữ liệu bán vé')
+    st.caption('Tái sử dụng tầng kiểm toán giao dịch theo bằng chứng (không đánh dấu vé 0đ hợp lệ là lỗi nghiêm trọng).')
     if st.button('Phân tích lịch sử',key='portal_dss_run'):
         decisions=historical_dss(engine,user,ck)
         if not decisions: st.info('Không có kết quả vượt điều kiện luật hiện tại.')
@@ -141,3 +150,49 @@ def dss_page(engine,user,ck):
                 st.write(d['title']); st.caption(f"{d['source_model']} | {d['as_of_date']} | {d['severity']}")
                 st.write(d['recommendation']); st.write(d['explanation']); st.write(d['evidence'])
                 for note in d['limitations']: st.caption(note)
+    st.subheader('Suất chiếu cần kiểm tra dữ liệu bán vé')
+    audit_res = load_reclassified_ticket_summary(ReadOnlyEngine(engine), cinema_key=ck)
+    if audit_res.get('status') != 'OK':
+        st.info('Chưa có dữ liệu giao dịch vé để đối chiếu.')
+        return
+    s = audit_res['summary']
+    review_showtimes = int(s.get('review_required_showtimes', 0))
+    review_txns = int(s.get('needs_review_txns', 0)) + int(s.get('confirmed_error_txns', 0))
+    total_txns = int(s.get('total_txns', 0))
+    st.markdown(f"**Phát hiện:** Có **{review_showtimes:,}** suất chiếu cần đối chiếu giao dịch trong kỳ.")
+    st.markdown(
+        f"**Chi tiết:**\n"
+        f"- Giao dịch chưa xác định chương trình khuyến mãi: **{int(s.get('unverified_zero_price_txns', 0)):,}**\n"
+        f"- Giao dịch có chênh lệch doanh thu: **{int(s.get('revenue_diff_txns', 0)):,}**\n"
+        f"- Giao dịch có số lượng cần xác minh (khả năng vé đoàn): **{int(s.get('group_qty_txns', 0)):,}**"
+    )
+    st.markdown(f"**Ảnh hưởng:** **{review_txns:,}/{total_txns:,}** giao dịch cần kiểm tra.")
+    st.markdown(
+        "**Việc nên làm:**\n"
+        "- Kiểm tra thông tin đổi điểm thành viên.\n"
+        "- Đối chiếu voucher hoặc mã ưu đãi.\n"
+        "- Kiểm tra giao dịch vé đoàn.\n"
+        "- Đối chiếu số tiền trên POS.\n"
+        "- Xác minh dữ liệu sai lệch nếu có."
+    )
+    if not audit_res['showtimes'].empty:
+        disp = audit_res['showtimes'].rename(columns={
+            'cinema_name': 'Rạp', 'full_date': 'Ngày', 'movie_title': 'Phim',
+            'time_of_day': 'Giờ chiếu', 'room_name': 'Phòng',
+            'needs_review_txns': 'Cần xác minh', 'confirmed_error_txns': 'Sai lệch xác nhận',
+            'estimated_impact_vnd': 'Giá trị đối chiếu (đ)', 'severity_level': 'Mức độ',
+        })
+        cols_show = [c for c in ['Rạp', 'Ngày', 'Phim', 'Giờ chiếu', 'Phòng', 'Cần xác minh', 'Sai lệch xác nhận', 'Giá trị đối chiếu (đ)', 'Mức độ'] if c in disp.columns]
+        st.dataframe(disp[cols_show].head(20), hide_index=True, use_container_width=True)
+    with st.expander('Thông tin kiểm định (dành cho nghiên cứu)', expanded=False):
+        st.json({
+            'total_txns': total_txns,
+            'no_anomaly_detected_txns': int(s.get('no_anomaly_detected_txns', 0)),
+            'discount_math_matched_txns': int(s.get('discount_math_matched_txns', 0)),
+            'valid_promotion_txns': int(s.get('valid_promotion_txns', 0)),
+            'needs_review_txns': int(s.get('needs_review_txns', 0)),
+            'confirmed_error_txns': int(s.get('confirmed_error_txns', 0)),
+            'raw_anomaly_txns': int(s.get('raw_anomaly_txns', 0)),
+            'raw_anomaly_showtimes': int(s.get('raw_anomaly_showtimes', 0)),
+            'review_required_showtimes': review_showtimes,
+        })

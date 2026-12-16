@@ -1,40 +1,51 @@
 """
 core/ticket_audit.py
 --------------------
-Tầng phân loại giao dịch vé dựa trên bằng chứng (Evidence-based Ticket Audit Layer, G.11.2).
+Tầng phân loại giao dịch vé dựa trên bằng chứng (Evidence-based Ticket Audit Layer, Task H).
 
 Nguyên tắc khoa học & bảo toàn dữ liệu:
 - KHÔNG sửa đổi hay xóa bản ghi gốc trong `cinema_dw.fact_ticket`, cờ `is_anomaly`, `anomaly_type`,
   hoặc kết quả nghiên cứu lịch sử trong `cinema_dw.vw_anomaly_showtime`.
-- Phân tách rõ 4 trạng thái nghiệp vụ:
-  - `VALID_PROMOTION`: Vé giá 0đ hoặc giảm giá có bằng chứng khuyến mãi / đổi điểm / voucher hợp lệ.
-  - `NEEDS_REVIEW`: Cần xác minh thêm (vé 0đ chưa có chứng từ đổi điểm, chênh lệch giảm doanh thu chưa rõ lý do,
-    hoặc giao dịch số lượng lớn có thể là mua vé đoàn).
-  - `CONFIRMED_DATA_ERROR`: Lỗi dữ liệu xác định (tiền âm, số lượng <= 0, vượt sức chứa phòng,
-    hoặc thực thu vượt giá niêm yết không có phụ phí).
-  - `VERIFIED_NORMAL`: Giao dịch bình thường hoặc khớp công thức `list_price * qty - discount_amount`.
+- Phân tách rõ 6 trạng thái nghiệp vụ:
+  - `NO_ANOMALY_DETECTED`: Không phát hiện sai lệch theo bộ quy tắc kiểm tra hiện hành
+    (chưa chắc đã được đối soát thủ công).
+  - `DISCOUNT_MATH_MATCHED`: Tiền thực thu khớp phép tính sau giảm giá, nhưng chưa đủ chứng từ
+    xác minh nguồn chương trình/voucher.
+  - `VALID_PROMOTION`: Khuyến mãi đã xác minh (có voucher, đổi điểm, vé tặng hoặc mã ưu đãi
+    được đối chiếu).
+  - `NEEDS_REVIEW`: Cần xác minh (vé 0đ chưa có chứng từ, chênh lệch doanh thu chưa rõ nguyên nhân,
+    hoặc giao dịch số lượng lớn có khả năng là vé đoàn).
+  - `CONFIRMED_DATA_ERROR`: Sai lệch dữ liệu được xác nhận bằng bằng chứng rõ ràng (tiền âm,
+    số lượng <= 0, vượt sức chứa phòng, hoặc thực thu vượt giá niêm yết không có phụ phí).
+  - `CANCELLED_OR_REFUNDED`: Vé bị hủy / hoàn theo trạng thái nguồn.
 """
 
 from __future__ import annotations
 
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Optional
 import pandas as pd
 from sqlalchemy import text
 from sqlalchemy.engine import Engine
 
 BUSINESS_STATUSES = (
+    "NO_ANOMALY_DETECTED",
+    "DISCOUNT_MATH_MATCHED",
     "VALID_PROMOTION",
     "NEEDS_REVIEW",
     "CONFIRMED_DATA_ERROR",
-    "VERIFIED_NORMAL",
+    "CANCELLED_OR_REFUNDED",
 )
 
 STATUS_LABELS_VI = {
-    "VALID_PROMOTION": "Khuyến mãi / đổi điểm hợp lệ",
-    "NEEDS_REVIEW": "Cần kiểm tra xác minh",
-    "CONFIRMED_DATA_ERROR": "Lỗi dữ liệu xác nhận",
-    "VERIFIED_NORMAL": "Bình thường đã xác minh",
+    "NO_ANOMALY_DETECTED": "Không phát hiện sai lệch",
+    "DISCOUNT_MATH_MATCHED": "Giảm giá khớp số liệu",
+    "VALID_PROMOTION": "Khuyến mãi đã xác minh",
+    "NEEDS_REVIEW": "Cần xác minh",
+    "CONFIRMED_DATA_ERROR": "Sai lệch dữ liệu được xác nhận",
+    "CANCELLED_OR_REFUNDED": "Vé bị hủy / hoàn",
 }
+
+_CANCELLED_STATUSES = frozenset({"cancelled", "canceled", "refunded", "void", "huy", "hoan"})
 
 
 def classify_ticket_transaction(
@@ -48,11 +59,25 @@ def classify_ticket_transaction(
     room_capacity: Optional[int] = None,
     has_verified_promo_evidence: bool = False,
     discount_rate: Optional[float] = None,
+    discount_name: Optional[str] = None,
+    promo_code: Optional[str] = None,
+    voucher_code: Optional[str] = None,
+    is_loyalty_redemption: bool = False,
+    is_complimentary: bool = False,
+    ticket_status: Optional[str] = None,
 ) -> Dict[str, Any]:
     """
-    Phân loại một giao dịch vé theo bằng chứng định lượng, không suy diễn tự động.
+    Phân loại một giao dịch vé theo bằng chứng định lượng, không suy diễn lỗi từ ngưỡng thống kê đơn thuần.
     Trả về dict gồm `business_status`, `reason_vi`, `estimated_impact_vnd`.
     """
+    status_norm = (ticket_status or "").strip().lower()
+    if status_norm in _CANCELLED_STATUSES:
+        return {
+            "business_status": "CANCELLED_OR_REFUNDED",
+            "reason_vi": "Vé đã bị hủy hoặc hoàn theo trạng thái nguồn.",
+            "estimated_impact_vnd": 0.0,
+        }
+
     qty_i = int(qty or 0)
     lp = float(list_price or 0.0)
     disc = float(discount_amount or 0.0)
@@ -62,7 +87,7 @@ def classify_ticket_transaction(
     anom_flag = bool(int(is_anomaly or 0))
     anom_t = (anomaly_type or "").strip().lower()
 
-    # 1. Lỗi cứng về miền giá trị hoặc vượt sức chứa phòng
+    # 1. Sai lệch dữ liệu có bằng chứng rõ ràng về miền giá trị hoặc vượt sức chứa phòng
     if qty_i <= 0 or lp < 0 or net < 0:
         return {
             "business_status": "CONFIRMED_DATA_ERROR",
@@ -79,34 +104,61 @@ def classify_ticket_transaction(
     # 2. Giao dịch không bị gắn cờ bất thường gốc
     if not anom_flag and not anom_t:
         return {
-            "business_status": "VERIFIED_NORMAL",
-            "reason_vi": "Giao dịch bình thường theo dữ liệu gốc.",
+            "business_status": "NO_ANOMALY_DETECTED",
+            "reason_vi": "Không phát hiện sai lệch theo quy tắc kiểm tra hiện hành (chưa xác nhận đối soát thủ công).",
             "estimated_impact_vnd": 0.0,
         }
 
+    has_program_source = (
+        bool(has_verified_promo_evidence)
+        or bool(is_loyalty_redemption)
+        or bool(is_complimentary)
+        or bool((promo_code or "").strip())
+        or bool((voucher_code or "").strip())
+        or (
+            discount_rate is not None
+            and float(discount_rate) >= 0.9999
+            and disc >= lp * qty_i - 100
+            and bool((discount_name or "").strip())
+        )
+    )
+    full_discount_math = (
+        (disc >= lp * qty_i - 100 and lp * qty_i > 0)
+        or (discount_rate is not None and float(discount_rate) >= 0.9999 and disc >= lp * qty_i - 100)
+    )
+
     # 3. Vé giá 0đ (price_zero)
     if anom_t == "price_zero" or (net == 0 and lp > 0):
-        promo_verified = bool(has_verified_promo_evidence) or (
-            discount_rate is not None and float(discount_rate) >= 0.9999 and disc >= lp * qty_i - 100
-        )
-        if promo_verified:
+        if has_program_source:
             return {
                 "business_status": "VALID_PROMOTION",
-                "reason_vi": "Vé giá 0đ có chứng từ đổi điểm/voucher/khuyến mãi hợp lệ.",
+                "reason_vi": "Vé giá 0đ có chứng từ đổi điểm/voucher/khuyến mãi đã xác minh.",
+                "estimated_impact_vnd": 0.0,
+            }
+        if full_discount_math:
+            return {
+                "business_status": "DISCOUNT_MATH_MATCHED",
+                "reason_vi": "Tiền thực thu 0đ khớp phép tính giảm giá 100%, nhưng chưa xác định nguồn chương trình/voucher.",
                 "estimated_impact_vnd": 0.0,
             }
         return {
             "business_status": "NEEDS_REVIEW",
-            "reason_vi": "Giá vé bằng 0đ nhưng nguồn dữ liệu chưa có chứng từ voucher/đổi điểm xác minh.",
+            "reason_vi": "Vé ghi nhận 0đ nhưng nguồn dữ liệu chưa có chứng từ voucher/đổi điểm xác minh.",
             "estimated_impact_vnd": max(0.0, expected_net),
         }
 
     # 4. Chênh lệch doanh thu (revenue_mismatch)
     if anom_t == "revenue_mismatch":
         if diff <= 100.0:
+            if has_program_source:
+                return {
+                    "business_status": "VALID_PROMOTION",
+                    "reason_vi": "Doanh thu thực thu khớp phép tính sau giảm giá và có nguồn ưu đãi đã xác minh.",
+                    "estimated_impact_vnd": 0.0,
+                }
             return {
-                "business_status": "VERIFIED_NORMAL",
-                "reason_vi": "Doanh thu thực thu khớp sau khi tính giảm giá hợp lệ.",
+                "business_status": "DISCOUNT_MATH_MATCHED",
+                "reason_vi": "Doanh thu thực thu khớp phép tính sau giảm giá (chưa đối chiếu mã chương trình).",
                 "estimated_impact_vnd": 0.0,
             }
         if net > lp * qty_i + 100.0:
@@ -117,16 +169,16 @@ def classify_ticket_transaction(
             }
         return {
             "business_status": "NEEDS_REVIEW",
-            "reason_vi": "Doanh thu thấp hơn giá sau giảm giá, cần đối chiếu POS/voucher.",
+            "reason_vi": "Doanh thu chưa khớp giá sau giảm giá, cần đối chiếu POS/voucher.",
             "estimated_impact_vnd": abs(expected_net - net),
         }
 
-    # 5. Số lượng vé cao bất thường (qty_spike)
+    # 5. Số lượng vé cao bất thường (qty_spike) — không suy diễn lỗi từ ngưỡng thống kê đơn thuần
     if anom_t == "qty_spike":
         if diff <= 100.0:
             return {
                 "business_status": "NEEDS_REVIEW",
-                "reason_vi": "Giao dịch số lượng lớn khớp đơn giá, có thể là đặt vé đoàn — cần xác nhận.",
+                "reason_vi": "Giao dịch số lượng lớn khớp đơn giá, có khả năng là đặt vé đoàn — cần xác minh.",
                 "estimated_impact_vnd": max(0.0, net),
             }
         return {
@@ -135,7 +187,7 @@ def classify_ticket_transaction(
             "estimated_impact_vnd": abs(expected_net - net),
         }
 
-    # Mặc định thận trọng cho cờ bất thường khác
+    # Mặc định thận trọng cho cờ kiểm soát khác
     return {
         "business_status": "NEEDS_REVIEW",
         "reason_vi": "Giao dịch có cờ kiểm soát cần đối chiếu POS.",
@@ -171,18 +223,21 @@ def load_reclassified_ticket_summary(
             WHEN t.qty <= 0 OR t.list_price < 0 OR t.net_amount < 0 OR t.qty > r.capacity
                 THEN 'CONFIRMED_DATA_ERROR'
             WHEN t.is_anomaly = 0 AND (t.anomaly_type IS NULL OR t.anomaly_type = '')
-                THEN 'VERIFIED_NORMAL'
+                THEN 'NO_ANOMALY_DETECTED'
             WHEN t.anomaly_type = 'price_zero' OR (t.net_amount = 0 AND t.list_price > 0)
                 THEN CASE
                     WHEN COALESCE(p.discount_rate, 0) >= 0.9999
                          AND t.discount_amount >= (t.list_price * t.qty - 100)
+                         AND NULLIF(TRIM(COALESCE(p.discount_name, '')), '') IS NOT NULL
                         THEN 'VALID_PROMOTION'
+                    WHEN (t.list_price * t.qty > 0 AND t.discount_amount >= (t.list_price * t.qty - 100))
+                        THEN 'DISCOUNT_MATH_MATCHED'
                     ELSE 'NEEDS_REVIEW'
                 END
             WHEN t.anomaly_type = 'revenue_mismatch'
                 THEN CASE
                     WHEN ABS(t.net_amount - (t.list_price * t.qty - t.discount_amount)) <= 100
-                        THEN 'VERIFIED_NORMAL'
+                        THEN 'DISCOUNT_MATH_MATCHED'
                     WHEN t.net_amount > (t.list_price * t.qty + 100)
                         THEN 'CONFIRMED_DATA_ERROR'
                     ELSE 'NEEDS_REVIEW'
@@ -203,8 +258,7 @@ def load_reclassified_ticket_summary(
                 THEN 0
             WHEN t.anomaly_type = 'price_zero' OR (t.net_amount = 0 AND t.list_price > 0)
                 THEN CASE
-                    WHEN COALESCE(p.discount_rate, 0) >= 0.9999
-                         AND t.discount_amount >= (t.list_price * t.qty - 100)
+                    WHEN (t.list_price * t.qty > 0 AND t.discount_amount >= (t.list_price * t.qty - 100))
                         THEN 0
                     ELSE GREATEST(0, t.list_price * t.qty - t.discount_amount)
                 END
@@ -233,6 +287,7 @@ def load_reclassified_ticket_summary(
                 t.room_key,
                 t.movie_key,
                 t.is_anomaly,
+                t.anomaly_type,
                 {status_expr} AS business_status,
                 {impact_expr} AS estimated_impact_vnd
             FROM cinema_dw.fact_ticket t
@@ -249,7 +304,8 @@ def load_reclassified_ticket_summary(
                 COUNT(DISTINCT CASE WHEN business_status = 'NEEDS_REVIEW' THEN txn_id END) AS needs_review_txns,
                 COUNT(DISTINCT CASE WHEN business_status = 'CONFIRMED_DATA_ERROR' THEN txn_id END) AS confirmed_error_txns,
                 COUNT(DISTINCT CASE WHEN business_status = 'VALID_PROMOTION' THEN txn_id END) AS valid_promotion_txns,
-                COUNT(DISTINCT CASE WHEN business_status = 'VERIFIED_NORMAL' THEN txn_id END) AS verified_normal_txns
+                COUNT(DISTINCT CASE WHEN business_status = 'DISCOUNT_MATH_MATCHED' THEN txn_id END) AS discount_math_matched_txns,
+                COUNT(DISTINCT CASE WHEN business_status = 'NO_ANOMALY_DETECTED' THEN txn_id END) AS no_anomaly_detected_txns
             FROM classified
             GROUP BY date_key, time_key, cinema_key, room_key, movie_key
         )
@@ -257,9 +313,13 @@ def load_reclassified_ticket_summary(
             (SELECT COUNT(*) FROM classified) AS total_txns,
             (SELECT COUNT(*) FROM classified WHERE is_anomaly = 1) AS raw_anomaly_txns,
             (SELECT COUNT(*) FROM classified WHERE business_status = 'VALID_PROMOTION') AS valid_promotion_txns,
+            (SELECT COUNT(*) FROM classified WHERE business_status = 'DISCOUNT_MATH_MATCHED') AS discount_math_matched_txns,
             (SELECT COUNT(*) FROM classified WHERE business_status = 'NEEDS_REVIEW') AS needs_review_txns,
             (SELECT COUNT(*) FROM classified WHERE business_status = 'CONFIRMED_DATA_ERROR') AS confirmed_error_txns,
-            (SELECT COUNT(*) FROM classified WHERE business_status = 'VERIFIED_NORMAL') AS verified_normal_txns,
+            (SELECT COUNT(*) FROM classified WHERE business_status = 'NO_ANOMALY_DETECTED') AS no_anomaly_detected_txns,
+            (SELECT COUNT(*) FROM classified WHERE business_status = 'NEEDS_REVIEW' AND anomaly_type = 'price_zero') AS unverified_zero_price_txns,
+            (SELECT COUNT(*) FROM classified WHERE business_status IN ('NEEDS_REVIEW', 'CONFIRMED_DATA_ERROR') AND anomaly_type = 'revenue_mismatch') AS revenue_diff_txns,
+            (SELECT COUNT(*) FROM classified WHERE business_status = 'NEEDS_REVIEW' AND anomaly_type = 'qty_spike') AS group_qty_txns,
             (SELECT COALESCE(SUM(estimated_impact_vnd), 0) FROM classified WHERE business_status IN ('NEEDS_REVIEW', 'CONFIRMED_DATA_ERROR')) AS estimated_impact_vnd,
             COUNT(*) AS total_showtimes,
             COUNT(*) FILTER (WHERE raw_anom_txns > 0) AS raw_anomaly_showtimes,
@@ -278,6 +338,7 @@ def load_reclassified_ticket_summary(
                 t.cinema_key,
                 t.room_key,
                 t.movie_key,
+                t.anomaly_type,
                 {status_expr} AS business_status,
                 {impact_expr} AS estimated_impact_vnd
             FROM cinema_dw.fact_ticket t
@@ -296,6 +357,10 @@ def load_reclassified_ticket_summary(
             COUNT(DISTINCT CASE WHEN c.business_status = 'NEEDS_REVIEW' THEN c.txn_id END) AS needs_review_txns,
             COUNT(DISTINCT CASE WHEN c.business_status = 'CONFIRMED_DATA_ERROR' THEN c.txn_id END) AS confirmed_error_txns,
             COUNT(DISTINCT CASE WHEN c.business_status = 'VALID_PROMOTION' THEN c.txn_id END) AS valid_promotion_txns,
+            COUNT(DISTINCT CASE WHEN c.business_status = 'DISCOUNT_MATH_MATCHED' THEN c.txn_id END) AS discount_math_matched_txns,
+            COUNT(DISTINCT CASE WHEN c.business_status = 'NEEDS_REVIEW' AND c.anomaly_type = 'price_zero' THEN c.txn_id END) AS unverified_zero_price_txns,
+            COUNT(DISTINCT CASE WHEN c.business_status IN ('NEEDS_REVIEW', 'CONFIRMED_DATA_ERROR') AND c.anomaly_type = 'revenue_mismatch' THEN c.txn_id END) AS revenue_diff_txns,
+            COUNT(DISTINCT CASE WHEN c.business_status = 'NEEDS_REVIEW' AND c.anomaly_type = 'qty_spike' THEN c.txn_id END) AS group_qty_txns,
             COALESCE(SUM(c.estimated_impact_vnd) FILTER (WHERE c.business_status IN ('NEEDS_REVIEW', 'CONFIRMED_DATA_ERROR')), 0) AS estimated_impact_vnd
         FROM classified c
         JOIN cinema_dw.dim_date d ON c.date_key = d.date_key

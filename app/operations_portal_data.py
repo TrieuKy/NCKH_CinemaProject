@@ -34,7 +34,7 @@ def date_bounds(engine, user, route, cinema_key):
     ck = _scope(user, route, cinema_key)
     sql = ('SELECT min(published_date::date),max(published_date::date) '
            'FROM cinema_dw.review_raw WHERE cinema_key=:ck' if route == REVIEWS else
-           'SELECT min(full_date),max(full_date) FROM cinema_dw.vw_ops_daily_kpi WHERE cinema_key=:ck')
+           'SELECT min(full_date),max(full_date) FROM cinema_dw.vw_ops_daily_kpi_v2 WHERE cinema_key=:ck')
     with read_transaction(engine) as conn:
         return tuple(conn.execute(text(sql), {'ck':ck}).one())
 
@@ -59,7 +59,7 @@ def compare_days(current, reference, flags, start, prev, days):
 
 
 def _daily(conn, ck, start, end):
-    return [dict(r) for r in conn.execute(text('''SELECT * FROM cinema_dw.vw_ops_daily_kpi
+    return [dict(r) for r in conn.execute(text('''SELECT * FROM cinema_dw.vw_ops_daily_kpi_v2
         WHERE cinema_key=:ck AND full_date BETWEEN :a AND :b ORDER BY full_date'''),
         {'ck':ck,'a':start,'b':end}).mappings()]
 
@@ -72,7 +72,7 @@ def _flags(conn, start, end):
 def _mix(conn, ck, start, end):
     return [dict(r) for r in conn.execute(text('''SELECT product_group,
         sum(combo_invoices) AS invoices,sum(combo_units) AS units
-        FROM cinema_dw.vw_ops_combo_mix v JOIN cinema_dw.dim_date d USING(date_key)
+        FROM cinema_dw.vw_ops_combo_mix_v2 v JOIN cinema_dw.dim_date d USING(date_key)
         WHERE v.cinema_key=:ck AND d.full_date BETWEEN :a AND :b GROUP BY product_group
         ORDER BY invoices DESC,product_group'''),{'ck':ck,'a':start,'b':end}).mappings()]
 
@@ -98,22 +98,24 @@ def load_operations(engine, user, cinema_key, end, days):
         comparable = compare_days(current,reference,_flags(conn,prev,end),start,prev,days)
         params={'ck':ck,'a':start,'b':end}
         products = [dict(r) for r in conn.execute(text('''SELECT product_name,product_group,
-            sum(units) AS units,sum(invoices) AS invoices FROM cinema_dw.vw_ops_product_mix v
+            sum(units) AS units,sum(invoices) AS invoices FROM cinema_dw.vw_ops_product_mix_v2 v
             JOIN cinema_dw.dim_date d USING(date_key) WHERE v.cinema_key=:ck AND d.full_date BETWEEN :a AND :b
             GROUP BY product_name,product_group ORDER BY units DESC,product_name'''),params).mappings()]
         flavors = [dict(r) for r in conn.execute(text('''SELECT product_group,flavor,sum(units) AS units
-            FROM cinema_dw.vw_ops_flavor_analysis v JOIN cinema_dw.dim_date d USING(date_key)
+            FROM cinema_dw.vw_ops_flavor_analysis_v2 v JOIN cinema_dw.dim_date d USING(date_key)
             WHERE v.cinema_key=:ck AND d.full_date BETWEEN :a AND :b
             GROUP BY product_group,flavor ORDER BY product_group,units DESC'''),params).mappings()]
         addons = [dict(r) for r in conn.execute(text('''SELECT product_name,sum(addon_invoices) AS invoices,
-            sum(addon_units) AS units FROM cinema_dw.vw_ops_addon_analysis v
+            sum(addon_units) AS units FROM cinema_dw.vw_ops_addon_analysis_v2 v
             JOIN cinema_dw.dim_date d USING(date_key) WHERE v.cinema_key=:ck AND d.full_date BETWEEN :a AND :b
             GROUP BY product_name ORDER BY invoices DESC,product_name'''),params).mappings()]
     # Only operational KPIs and counts are returned to the UI, not revenue totals.
     allowed = {'spp_proxy','admits_proxy','atp','attach_rate','combo_penetration','premium_rate',
         'flavor_upgrade_rate','addon_rate','mkt_mix_rate','movie_mix_rate','ticket_anomaly_rate',
         'fnb_anomaly_rate','ticket_transactions_clean','fnb_invoices','combo_invoices',
-        'standard_combo_invoices','eligible_combo_units'}
+        'standard_combo_invoices','eligible_combo_units',
+        'recorded_tickets','paid_tickets','zero_price_tickets',
+        'confirmed_error_ticket_txns','needs_review_ticket_txns'}
     return {'current':{k:v for k,v in a.items() if k in allowed},
             'reference':{k:v for k,v in b.items() if k in allowed},
             'comparable':comparable,'mix':cm,'products':products,'flavors':flavors,'addons':addons,

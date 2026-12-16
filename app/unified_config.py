@@ -37,8 +37,9 @@ LEGACY_ANALYSIS = frozenset(('legacy-kpi','legacy-what-if','legacy-dss'))
 REQUIRED_RELATIONS = (
     'app_user', 'ops_supervisor_access', 'ops_recommendation_trial',
     'dim_cinema','dim_date','fact_ticket','fact_fnb','fact_showtime_summary',
-    'vw_ops_daily_kpi','vw_ops_product_catalog','vw_ops_fnb_line','vw_ops_fnb_invoice',
-    'vw_ops_product_mix','vw_ops_combo_mix','vw_ops_flavor_analysis','vw_ops_addon_analysis',
+    'vw_ops_daily_kpi','vw_ops_daily_kpi_v2','vw_ops_product_catalog','vw_ops_fnb_line','vw_ops_fnb_line_v2',
+    'vw_ops_fnb_invoice','vw_ops_fnb_invoice_v2','vw_ops_product_mix','vw_ops_combo_mix',
+    'vw_ops_flavor_analysis','vw_ops_addon_analysis',
     'daily_manager_report','daily_manager_report_history','rfm_result','rfm_cluster_profile',
     'model_metrics','forecast_result','review_raw','review_nlp','review_source',
     'review_import_log','vw_daily_kpi','vw_showtime_occupancy','vw_fnb_attach','vw_anomaly_showtime',

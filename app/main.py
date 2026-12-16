@@ -154,7 +154,7 @@ def render_standard_filters(user_role='MANAGER',fixed_cinema_key=None,show_cinem
                 result.update(start_date=start,end_date=end,date_label=f'{format_date(start)} → {format_date(end)}')
         if show_source:
             with cols[2]:
-                result['source']=st.selectbox('Nguồn dữ liệu:',[None,'MOCK','MANUAL'],format_func=lambda x:{None:'Tất cả','MOCK':'MOCK (Mô phỏng)','MANUAL':'MANUAL (Nhập tay)'}[x],key=key_prefix+'source_select')
+                result['source']=st.selectbox('Nguồn dữ liệu:',[None,'MOCK','MANUAL'],format_func=lambda x:{None:'Tất cả','MOCK':'Dữ liệu mô phỏng nghiên cứu','MANUAL':'Báo cáo quản lý nhập tay'}[x],key=key_prefix+'source_select')
     return result
 
 
@@ -169,20 +169,20 @@ def render_home_page(user: dict[str,Any]):
     with read_transaction(engine) as conn:
         where=' WHERE cinema_key=:ck' if ck is not None else ''
         params={'ck':ck} if ck is not None else {}
-        last=conn.execute(text('SELECT max(full_date) FROM cinema_dw.vw_ops_daily_kpi'+where),params).scalar_one_or_none()
+        last=conn.execute(text('SELECT max(full_date) FROM cinema_dw.vw_ops_daily_kpi_v2'+where),params).scalar_one_or_none()
         if last is None:
             st.info('Chưa có dữ liệu giao dịch.'); return
         start=last-timedelta(days=6)
-        rows=conn.execute(text('SELECT * FROM cinema_dw.vw_ops_daily_kpi WHERE full_date BETWEEN :start AND :end'+(' AND cinema_key=:ck' if ck is not None else '')),{**params,'start':start,'end':last}).mappings().all()
+        rows=conn.execute(text('SELECT * FROM cinema_dw.vw_ops_daily_kpi_v2 WHERE full_date BETWEEN :start AND :end'+(' AND cinema_key=:ck' if ck is not None else '')),{**params,'start':start,'end':last}).mappings().all()
         metrics=aggregate_kpis(rows)
         report_count=conn.execute(text('SELECT count(*) FROM cinema_dw.daily_manager_report WHERE report_date=:today'+(' AND cinema_key=:ck' if ck is not None else '')),{**params,'today':date.today()}).scalar_one()
         fc_last=conn.execute(text('SELECT max(target_date) FROM cinema_dw.forecast_result WHERE is_test=FALSE'+(' AND cinema_key=:ck' if ck is not None else '')),params).scalar_one_or_none()
         review_last=conn.execute(text('SELECT max(published_date) FROM cinema_dw.review_raw'+where),params).scalar_one_or_none()
-    section_header('Số liệu giao dịch V2',f'{format_date(start)} – {format_date(last)} · Dữ liệu lịch sử mô phỏng')
-    labels=(('Doanh thu vé','ticket_revenue_clean','money'),('Doanh thu F&B','fnb_revenue_clean','money'),('Số vé sạch','admits_proxy','count'),('SPP ước tính','spp_proxy','money'),('Mua kèm F&B','attach_rate','rate'))
+    section_header('Số liệu giao dịch V2',f'{format_date(start)} – {format_date(last)} · Dữ liệu mô phỏng nghiên cứu')
+    labels=(('Doanh thu vé thuần','ticket_revenue_clean','money'),('Doanh thu bắp nước','fnb_revenue_clean','money'),('Số vé ghi nhận','recorded_tickets','count'),('Chi tiêu bắp nước / vé','spp_proxy','money'),('Tỷ lệ giao dịch có mua bắp nước','attach_rate','rate'))
     for col,(label,key,kind) in zip(st.columns(5),labels):
         with col: kpi_card(label,fmt(metrics[key],kind))
-    st.caption('SPP = F&B sạch khớp giao dịch vé sạch / số vé sạch. Không cộng báo cáo nhập tay; số vé không phải lượt soát vé thực tế.')
+    st.caption(f"Số vé ghi nhận gồm {fmt(metrics['paid_tickets'],'count')} vé có thanh toán và {fmt(metrics['zero_price_tickets'],'count')} vé 0đ (khuyến mãi/ưu đãi). Không cộng báo cáo nhập tay; số vé ghi nhận không phải lượt khách thực tế qua cổng soát vé.")
     section_header('Tình trạng vận hành')
     for col,label,value in zip(st.columns(3),('Báo cáo hôm nay','Ngày cuối dự báo đã lưu','Ngày đánh giá mới nhất'),(str(report_count),format_date(fc_last) if fc_last else 'Chưa có',format_date(review_last) if review_last else 'Chưa có')):
         with col: kpi_card(label,value)

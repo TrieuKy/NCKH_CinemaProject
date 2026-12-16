@@ -26,9 +26,9 @@ GROUPS={'MY_COMBO':'My Combo (gồm Premium)','CGV_COMBO':'CGV Combo (gồm Prem
         'MKT_COMBO':'MKT Combo','MOVIE_COMBO':'Movie Combo','POPCORN':'Bắp lẻ',
         'DRINK':'Nước uống','SNACK':'Snack','LEGACY':'Sản phẩm cũ','UNKNOWN':'Chưa phân loại'}
 FLAVORS={'SWEET':'Ngọt','CHEESE':'Phô mai','MIX':'Mix','CARAMEL':'Caramel'}
-METRICS=[('spp_proxy','SPP ước tính / vé','money'),('admits_proxy','Số vé sạch','count'),
-         ('attach_rate','Giao dịch có F&B','rate'),('atp','Giá vé bình quân','money'),
-         ('combo_penetration','Hóa đơn có combo','rate'),('premium_rate','Premium / My-CGV','rate'),
+METRICS=[('spp_proxy','Chi tiêu bắp nước trên mỗi vé','money'),('admits_proxy','Số vé ghi nhận hợp lệ','count'),
+         ('attach_rate','Tỷ lệ giao dịch có mua bắp nước','rate'),('atp','Giá vé bình quân','money'),
+         ('combo_penetration','Tỷ lệ hóa đơn có combo','rate'),('premium_rate','Tỷ lệ Premium / My-CGV','rate'),
          ('flavor_upgrade_rate','Combo đủ điều kiện được up vị','rate'),('addon_rate','Hóa đơn combo có mua thêm','rate')]
 STATUS={'TRIAL':'Đề xuất thử nghiệm','CHECK_CONTEXT':'Cần kiểm tra điều kiện',
         'MONITOR':'Duy trì theo dõi','HOLD':'Chưa nên can thiệp'}
@@ -119,7 +119,7 @@ def operations_page(engine,user,ck):
     cols=st.columns(3)
     for col,(key,label,kind) in zip(cols,METRICS[:3]):
         col.metric(label,fmt(a[key],kind),delta(a[key],b[key],kind) if result['comparable'] else None)
-    st.caption('Admits sử dụng số vé sạch làm đại diện; không phải lượng khách đã soát vé. Tỷ lệ lấp đầy chưa đủ lịch chiếu để xác minh.')
+    st.caption('Số vé ghi nhận hợp lệ bao gồm vé có thanh toán và vé khuyến mãi 0đ hợp lệ; không phải lượt khách thực tế qua cổng soát vé. Tỷ lệ lấp đầy chưa đủ lịch chiếu để xác minh.')
     st.subheader('1. Việc cần quan tâm')
     with st.expander('Thiết lập mục tiêu và điều kiện thử nghiệm',expanded=True):
         st.caption('Mục tiêu tùy chọn do quản lý nhập; không phải chỉ tiêu chính thức. Xác nhận bên dưới chỉ dùng cho kịch bản nghiên cứu lịch sử.')
@@ -149,7 +149,7 @@ def operations_page(engine,user,ck):
     tracking_panel(engine,user,ck,end,days,advice,targets,ready,campaign_ready)
     st.subheader('2. Bằng chứng phân tích')
     st.dataframe(table_metrics(a,b),hide_index=True,use_container_width=True)
-    st.caption(f"Giao dịch vé cần kiểm tra: {fmt(a['ticket_anomaly_rate'],'rate')} | Dòng F&B cần kiểm tra: {fmt(a['fnb_anomaly_rate'],'rate')}.")
+    st.caption(f"Giao dịch vé cần đối chiếu: {fmt(a['ticket_anomaly_rate'],'rate')} | Dòng bắp nước cần kiểm tra: {fmt(a['fnb_anomaly_rate'],'rate')}.")
     st.subheader('3. Hành vi mua F&B')
     t1,t2,t3,t4=st.tabs(['Nhóm combo','Sản phẩm','Vị bắp','Mua thêm'])
     with t1:
@@ -159,8 +159,8 @@ def operations_page(engine,user,ck):
                    'Tỷ trọng':fmt(r['invoices']/denom,'rate') if denom else '—','Số combo':int(r['units'])} for r in result['mix']]
             st.bar_chart(pd.DataFrame(data).set_index('Nhóm combo')['Hóa đơn'])
             st.dataframe(data,hide_index=True,use_container_width=True)
-        else: st.info('Không có hóa đơn combo sạch trong kỳ.')
-        st.caption('Tỷ trọng tính trên hóa đơn combo sạch; một hóa đơn có nhiều nhóm có thể được đếm ở nhiều nhóm.')
+        else: st.info('Không có hóa đơn combo hợp lệ trong kỳ.')
+        st.caption('Tỷ trọng tính trên hóa đơn combo hợp lệ; một hóa đơn có nhiều nhóm có thể được đếm ở nhiều nhóm.')
     with t2:
         st.dataframe([{'Sản phẩm':r['product_name'],'Nhóm':GROUPS.get(r['product_group'],r['product_group']),
                        'Số lượng':int(r['units']),'Hóa đơn có sản phẩm':int(r['invoices'])} for r in result['products']],hide_index=True,use_container_width=True)
@@ -171,7 +171,7 @@ def operations_page(engine,user,ck):
     with t4:
         st.dataframe([{'Sản phẩm mua thêm':r['product_name'],'Hóa đơn có sản phẩm':int(r['invoices']),
                        'Số lượng':int(r['units'])} for r in result['addons']],hide_index=True,use_container_width=True)
-        st.caption('Chỉ xét sản phẩm lẻ xuất hiện cùng combo trong hóa đơn sạch.')
+        st.caption('Chỉ xét sản phẩm lẻ xuất hiện cùng combo trong hóa đơn hợp lệ.')
 
 
 def tracking_panel(engine,user,ck,end,days,advice,targets,ready,campaign_ready):
@@ -217,7 +217,7 @@ def tracking_panel(engine,user,ck,end,days,advice,targets,ready,campaign_ready):
 
 
 def finance_overview(engine,user,ck):
-    st.caption('Sử dụng giao dịch sạch từ dữ liệu mô phỏng V2, không cộng dữ liệu nhập tay.')
+    st.caption('Sử dụng dữ liệu mô phỏng nghiên cứu V2, không cộng dữ liệu nhập tay.')
     end,days=choose_period(engine,user,FINANCE,ck)
     with st.spinner('Đang tổng hợp doanh thu...'):
         result=load_finance(engine,user,ck,end,days)
@@ -226,16 +226,17 @@ def finance_overview(engine,user,ck):
         st.warning(f"Chỉ có {result['days_present']}/{days} ngày có dữ liệu; tổng doanh thu có thể chưa đầy đủ.")
     a,b=result['current'],result['reference']
     cols=st.columns(3)
-    for col,key,label in [(cols[0],'ticket_revenue_clean','Doanh thu vé sạch'),(cols[1],'fnb_revenue_clean','Doanh thu F&B sạch')]:
+    for col,key,label in [(cols[0],'ticket_revenue_clean','Doanh thu vé thuần'),(cols[1],'fnb_revenue_clean','Doanh thu bắp nước')]:
         col.metric(label,fmt(a[key],'money'),delta(a[key],b[key],'money') if result['comparable'] else None)
-    cols[2].metric('Tổng doanh thu sạch',fmt(a['ticket_revenue_clean']+a['fnb_revenue_clean'],'money'))
+    cols[2].metric('Tổng doanh thu thuần',fmt(a['ticket_revenue_clean']+a['fnb_revenue_clean'],'money'))
+    st.caption(f"Số vé ghi nhận: {fmt(a.get('recorded_tickets'),'count')} (Vé có thanh toán: {fmt(a.get('paid_tickets'),'count')} | Vé 0đ khuyến mãi/ưu đãi: {fmt(a.get('zero_price_tickets'),'count')}).")
     if result['daily']:
         chart=pd.DataFrame(result['daily']).rename(columns={'date':'Ngày','ticket':'Vé','fnb':'F&B'}).set_index('Ngày').astype(float)
         st.line_chart(chart)
         st.dataframe(chart.reset_index(),hide_index=True,use_container_width=True)
     st.subheader('Chỉ số kinh doanh')
     st.dataframe(table_metrics(a,b),hide_index=True,use_container_width=True)
-    st.caption('F&B sạch ở đây chỉ gồm dòng F&B sạch khớp giao dịch vé sạch. SPP dùng số vé sạch, không dùng số hóa đơn vé.')
+    st.caption('Doanh thu bắp nước chỉ gồm dòng hợp lệ khớp giao dịch vé đủ điều kiện. Chi tiêu bắp nước trên mỗi vé dùng số vé ghi nhận hợp lệ, không dùng số hóa đơn vé.')
 
 
 
