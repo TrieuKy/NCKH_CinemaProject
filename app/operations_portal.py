@@ -1,8 +1,7 @@
-"""Authenticated, localhost research portal: separate finance and operations workspaces."""
+"""Reusable V2 analytics panels for app/main.py; no separate login or navigation."""
 from __future__ import annotations
 
 import sys
-import time
 from datetime import timedelta
 from pathlib import Path
 
@@ -14,8 +13,7 @@ import pandas as pd
 import streamlit as st
 
 from app.operations_portal_access import (
-    TARGET, FINANCE, OPERATIONS, REVIEWS, ROUTES,
-    authenticate, refresh_user, create_trial_engine,
+    FINANCE, OPERATIONS, REVIEWS,
 )
 from app.operations_portal_data import (
     cinema_options, date_bounds, load_operations, load_finance, load_reviews,
@@ -24,7 +22,6 @@ from core.recommendations import recommend
 from core.fnb_behavior import eligible_special_ids
 from reviews.insights import analyze_topic_breakdown, generate_operational_insights
 
-SESSION_SECONDS=8*3600
 GROUPS={'MY_COMBO':'My Combo (gồm Premium)','CGV_COMBO':'CGV Combo (gồm Premium)',
         'MKT_COMBO':'MKT Combo','MOVIE_COMBO':'Movie Combo','POPCORN':'Bắp lẻ',
         'DRINK':'Nước uống','SNACK':'Snack','LEGACY':'Sản phẩm cũ','UNKNOWN':'Chưa phân loại'}
@@ -46,11 +43,6 @@ REVIEW_ACTIONS={
 }
 
 
-@st.cache_resource(show_spinner=False)
-def engine_resource():
-    return create_trial_engine()
-
-
 def fmt(v,kind='count'):
     if v is None or pd.isna(v):
         return 'Chưa xác định'
@@ -60,76 +52,11 @@ def fmt(v,kind='count'):
 
 
 def delta(a,b,kind):
-    if a is None or b is None:
+    if a is None or b is None or pd.isna(a) or pd.isna(b):
         return None
     if kind=='rate':
         return f'{float(a-b)*100:+.2f} điểm %'
     return f'{float((a-b)/b)*100:+.2f}%' if b>0 else None
-
-
-def clear_session():
-    for key in list(st.session_state.keys()):
-        if key.startswith('portal_'):
-            del st.session_state[key]
-
-
-def login_screen(engine):
-    st.title('Cinema Analytics — Cổng phân tích V2')
-    st.caption('Đăng nhập bằng tài khoản PostgreSQL trên bản sao nghiên cứu. Không sử dụng tài khoản demo.')
-    with st.form('portal_login',clear_on_submit=True):
-        username=st.text_input('Tên đăng nhập')
-        password=st.text_input('Mật khẩu',type='password')
-        submitted=st.form_submit_button('Đăng nhập',type='primary')
-    if submitted:
-        try:
-            user=authenticate(engine,username,password)
-        except Exception:
-            st.error('Không thể xác thực. Kiểm tra database và chạy setup_operations_portal.py trước.')
-            return
-        if user is None:
-            st.error('Tài khoản, mật khẩu hoặc quyền truy cập không hợp lệ.')
-            return
-        clear_session()
-        st.session_state['portal_uid']=user.user_id
-        st.session_state['portal_login_at']=time.time()
-        st.session_state['portal_identity']=(user.role,user.cinema_key)
-        st.rerun()
-
-
-def current_user(engine):
-    uid=st.session_state.get('portal_uid')
-    started=st.session_state.get('portal_login_at')
-    if not uid or not isinstance(started,(int,float)) or not 0<=time.time()-started<SESSION_SECONDS:
-        clear_session()
-        return None
-    try:
-        user=refresh_user(engine,uid)
-    except Exception:
-        clear_session()
-        st.error('Không thể xác minh quyền truy cập hiện tại. Vui lòng đăng nhập lại.')
-        return None
-    if user is None or (user.role,user.cinema_key)!=st.session_state.get('portal_identity'):
-        clear_session()
-        st.warning('Tài khoản hoặc quyền truy cập đã thay đổi. Vui lòng đăng nhập lại.')
-        return None
-    return user
-
-
-def navigation(user):
-    with st.sidebar:
-        st.title('Cinema Analytics')
-        st.caption('Bản nghiên cứu V2 • '+user.role)
-        st.write(user.username)
-        if st.button('Đăng xuất',key='portal_logout'):
-            clear_session(); st.rerun()
-        if user.role=='MANAGER':
-            workspace=st.radio('Phân hệ',['Revenue Intelligence','Cinema Operations Hub'],key='portal_workspace')
-            if workspace=='Revenue Intelligence':
-                return FINANCE
-        if user.role in ('MANAGER','SUPERVISOR'):
-            section=st.radio('Chức năng',['Tổng quan vận hành','Phản hồi khách hàng'],key='portal_ops_section')
-            return OPERATIONS if section=='Tổng quan vận hành' else REVIEWS
-        return REVIEWS
 
 
 def choose_cinema(engine,user,route):
@@ -183,7 +110,6 @@ def campaign_comparison(result,prefix):
 
 
 def operations_page(engine,user,ck):
-    st.title('Tổng quan vận hành')
     st.caption('Theo dõi KPI tổng hợp, cơ cấu tiêu dùng và hành động có thể thử nghiệm. Không hiển thị bảng doanh thu nội bộ.')
     end,days=choose_period(engine,user,OPERATIONS,ck)
     with st.spinner('Đang phân tích dữ liệu...'):
@@ -291,8 +217,7 @@ def tracking_panel(engine,user,ck,end,days,advice,targets,ready,campaign_ready):
 
 
 def finance_overview(engine,user,ck):
-    st.title('Revenue Intelligence — Doanh thu nội bộ')
-    st.caption('Chỉ dành cho MANAGER. Sử dụng giao dịch sạch từ dữ liệu mô phỏng V2, không cộng dữ liệu nhập tay.')
+    st.caption('Sử dụng giao dịch sạch từ dữ liệu mô phỏng V2, không cộng dữ liệu nhập tay.')
     end,days=choose_period(engine,user,FINANCE,ck)
     with st.spinner('Đang tổng hợp doanh thu...'):
         result=load_finance(engine,user,ck,end,days)
@@ -314,21 +239,7 @@ def finance_overview(engine,user,ck):
 
 
 
-def finance_page(engine,user,ck):
-    from app.operations_revenue import manager_scope,rfm_page,forecast_page,whatif_page,dss_page
-    manager_scope(user,ck)
-    section=st.sidebar.radio('Revenue Intelligence',['Doanh thu','Phân khúc RFM','Dự báo lượng vé','What-if','DSS lịch sử'],key='portal_fin_section')
-    if section=='Doanh thu': finance_overview(engine,user,ck)
-    elif section=='Phân khúc RFM': rfm_page(engine,user,ck)
-    elif section=='Dự báo lượng vé': forecast_page(engine,user,ck)
-    elif section=='What-if':
-        end,days=choose_period(engine,user,FINANCE,ck)
-        whatif_page(engine,user,ck,end,days)
-    else: dss_page(engine,user,ck)
-
-
 def reviews_page(engine,user,ck):
-    st.title('Phản hồi khách hàng')
     st.caption('Phân hệ vận hành riêng, không kết hợp đánh giá với doanh thu. Dữ liệu đánh giá là bản sao tại thời điểm backup, không đồng bộ trực tiếp.')
     first,last=date_bounds(engine,user,REVIEWS,ck)
     if first is None or last is None:
@@ -374,22 +285,8 @@ def reviews_page(engine,user,ck):
 
 
 def main():
-    st.set_page_config(page_title='Cinema Analytics V2',layout='wide')
-    st.caption(f'Không gian nghiên cứu • {TARGET} • dữ liệu phân tích chỉ đọc; lưu riêng kịch bản giả định')
-    engine=engine_resource()
-    user=current_user(engine)
-    if user is None:
-        login_screen(engine); return
-    route=navigation(user)
-    if route not in ROUTES.get(user.role,()):
-        st.error('Không có quyền truy cập.'); st.stop()
-    try:
-        ck=choose_cinema(engine,user,route)
-        {FINANCE:finance_page,OPERATIONS:operations_page,REVIEWS:reviews_page}[route](engine,user,ck)
-    except PermissionError:
-        st.error('Không có quyền truy cập dữ liệu hoặc database không hợp lệ.')
-    except Exception as exc:
-        st.error('Không thể tải phân tích. Kiểm tra View, kết nối và phiên bản dữ liệu. Loại lỗi: '+type(exc).__name__)
+    st.set_page_config(page_title='Cinema Analytics',layout='wide')
+    st.info('Portal riêng đã ngừng sử dụng. Khởi động ứng dụng thống nhất bằng: python scripts/run_cinema.py')
 
 if __name__=='__main__':
     main()

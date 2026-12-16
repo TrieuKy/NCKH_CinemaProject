@@ -1,6 +1,7 @@
 """Authorization and connection boundary for the isolated V2 research portal."""
 from __future__ import annotations
 
+import os
 from contextlib import contextmanager
 from dataclasses import dataclass
 
@@ -8,8 +9,9 @@ TARGET = 'cinema_dw_migration_test'
 FINANCE = 'finance'
 OPERATIONS = 'operations'
 REVIEWS = 'reviews'
+USERS = 'users'
 ROUTES = {
-    'MANAGER': frozenset({FINANCE, OPERATIONS, REVIEWS}),
+    'MANAGER': frozenset({FINANCE, OPERATIONS, REVIEWS, USERS}),
     'SUPERVISOR': frozenset({OPERATIONS, REVIEWS}),
     'STAFF': frozenset({REVIEWS}),
 }
@@ -21,6 +23,10 @@ class PortalUser:
     username: str
     role: str
     cinema_key: int | None
+
+
+def unified_research_mode():
+    return os.environ.get('CINEMA_UNIFIED_RESEARCH') == '1'
 
 
 def valid_key(key):
@@ -90,6 +96,10 @@ ACCOUNT_SELECT = '''SELECT u.user_id::text AS user_id,u.username,u.password_hash
 def account_to_user(row):
     if not row or row['is_active'] is not True:
         return None
+    # The single-user research interface deliberately gives every active
+    # authenticated account the legacy MANAGER capability. No DB role changes.
+    if unified_research_mode():
+        return PortalUser(row['user_id'], row['username'], 'MANAGER', None)
     if row['db_role'] != 'MANAGER' and row['valid_cinema'] is not True:
         return None
     try:

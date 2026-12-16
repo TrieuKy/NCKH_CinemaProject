@@ -39,7 +39,7 @@ def forecast_data(engine,user,ck):
 def make_baseline(result,ck):
     from core.what_if import BaselineMetrics
     a=result['current']; start,end,_,_=result['period']
-    if result['days_present']!=(end-start).days+1 or not a['admits_proxy'] or not a['fnb_invoices']:
+    if result['days_present']!=(end-start).days+1 or not a['admits_proxy'] or not a['fnb_invoices'] or a['atp'] is None or a['attach_rate'] is None or a['average_basket'] is None or a['spt'] is None:
         raise ValueError('Thiếu ngày hoặc giao dịch nền.')
     return BaselineMetrics(cinema_key=ck,cinema_name=f'Rạp {ck}',start_date=start,end_date=end,
         data_days=result['days_present'],max_observed_date=end,

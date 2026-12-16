@@ -1,513 +1,225 @@
+"""Single authenticated entrypoint for legacy and V2 research functions.
+Start through scripts/run_cinema.py; no role or cinema restrictions after login.
+Legacy role fields are compatibility adapters, not actual database role changes.
 """
-app/main.py
------------
-Điểm khởi động chính của ứng dụng Streamlit:
-- Màn hình đăng nhập bảo mật (bằng cinema_dw.app_user bcrypt).
-- Sidebar điều hướng động theo vai trò người dùng (Mục 3.2: STAFF / MANAGER).
-- Thanh bộ lọc chuẩn dùng lại (Mục 3.3: Rạp, Khoảng ngày, Nguồn dữ liệu).
-- Điều hướng và kết nối với trang Thư viện thành phần (0_Thu_vien_thanh_phan.py).
-"""
-
 from __future__ import annotations
-
 import html as _html
+import os
 import sys
-from datetime import date, datetime, timedelta
+from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
 
-import streamlit as st
-
-# Đảm bảo đường dẫn gốc của dự án có trong sys.path
-ROOT = Path(__file__).resolve().parents[1]
+ROOT=Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
-    sys.path.insert(0, str(ROOT))
+    sys.path.insert(0,str(ROOT))
+import streamlit as st
+from app.unified_config import (TARGET, HOME, PAGE_GROUPS, LEGACY_ANALYSIS,
+                                REQUIRED_RELATIONS, assert_runtime, legacy_identity)
+from app.ui.theme import setup_page
+from app.ui.format import format_date
+from app.ui.components import page_header, section_header, kpi_card, notice
+from app.ui.auth import init_session_state, login_user, logout_user, get_current_user
+from app.operations_portal_access import authenticate, refresh_user, read_transaction
 
-from app.ui.theme import (
-    setup_page,
-    COLOR_PRIMARY,
-    COLOR_SECONDARY,
-    COLOR_TEXT_MAIN,
-)
-from app.ui.format import (
-    format_date,
-    format_date_with_weekday,
-)
-from app.ui.components import (
-    badge,
-    notice,
-    page_header,
-    panel_header,
-    section_header,
-    summary_line,
-)
-from app.ui.auth import (
-    init_session_state,
-    login_user,
-    logout_user,
-    is_authenticated,
-    get_current_user,
-    authenticate_user,
-    authenticate_demo_user,
-    is_demo_mode_enabled,
-    hash_password,
-)
-
-# Danh mục 3 rạp chuẩn của dự án CGV
-CINEMA_MAP = {
-    1: "CGV Landmark 81",
-    2: "CGV Vincom Đồng Khởi",
-    3: "CGV Pearl Plaza",
-}
+CINEMA_MAP={1:'CGV Landmark 81',2:'CGV Vincom Đồng Khởi',3:'CGV Pearl Plaza'}
 
 
-# =============================================================================
-# 1. THANH BỘ LỌC CHUẨN DÙNG LẠI (MỤC 3.3)
-# =============================================================================
+def get_unified_engine():
+    # The legacy DAL and V2 pages share the same cached engine, pinned by launcher.
+    from app.data_access import get_db_engine
+    assert_runtime(os.environ)
+    engine=get_db_engine()
+    assert_runtime(os.environ,engine.url.database)
+    engine.hide_parameters=True
+    return engine
 
-def render_standard_filters(
-    user_role: str = "MANAGER",
-    fixed_cinema_key: int | None = None,
-    show_cinema: bool = True,
-    show_date: bool = True,
-    show_source: bool = True,
-    key_prefix: str = "filter_",
-) -> dict[str, Any]:
+
+def verify_database(engine):
+    from sqlalchemy import text
+    with read_transaction(engine) as conn:
+        assert_runtime(os.environ,engine.url.database,conn.execute(text('SELECT current_database()')).scalar_one())
+        missing=[r for r in REQUIRED_RELATIONS if conn.execute(text('SELECT to_regclass(:name)'),{'name':'cinema_dw.'+r}).scalar_one_or_none() is None]
+        if missing:
+            raise RuntimeError('Thiếu bảng/view V2: '+', '.join(missing))
+        if conn.execute(text('SELECT count(*) FROM cinema_dw.dim_cinema')).scalar_one() < 1:
+            raise RuntimeError('Chưa có danh mục rạp.')
+        if conn.execute(text('SELECT count(*) FROM cinema_dw.vw_ops_product_catalog WHERE is_v2')).scalar_one() != 27:
+            raise RuntimeError('Danh mục sản phẩm V2 chưa được cài đặt đầy đủ.')
+
+
+def end_session():
+    logout_user()
+    st.session_state.clear()
+
+
+def live_session(engine):
+    old=get_current_user()
+    if not old or st.session_state.get('unified_uid') != str(old.get('user_id')):
+        # Reject injected/expired or legacy sessions not established by unified login.
+        if old or st.session_state.get('unified_uid'):
+            end_session()
+        return None
+    user=refresh_user(engine,str(old['user_id']))
+    if user is None or user.username != old.get('username'):
+        end_session()
+        return None
+    return user
+
+
+def require_unified_user():
+    try:
+        engine=get_unified_engine()
+        user=live_session(engine)
+    except Exception:
+        st.error('Không thể xác minh tài khoản hoặc database V2.'); st.stop()
+    if user is None:
+        st.error('Vui lòng đăng nhập lại.'); st.stop()
+    return engine,user
+
+
+def render_login_screen():
+    setup_page('Cinema Analytics — Đăng nhập','🎬')
+    _,center,_=st.columns([1,1.6,1])
+    with center:
+        st.markdown('''<div style="text-align:center;margin-top:36px;margin-bottom:24px;">
+          <h1 style="color:#0F172A;font-size:24px;font-weight:800;">CINEMA ANALYTICS</h1>
+          <p style="color:#475569;font-size:14px;">Hệ thống phân tích và hỗ trợ quyết định rạp phim</p></div>''',unsafe_allow_html=True)
+        with st.container(border=True):
+            with st.form('login_form',clear_on_submit=True):
+                st.markdown('##### Đăng nhập hệ thống')
+                username=st.text_input('Tên đăng nhập:',max_chars=50)
+                password=st.text_input('Mật khẩu:',type='password')
+                submitted=st.form_submit_button('Đăng nhập',type='primary',use_container_width=True)
+            if submitted:
+                try:
+                    user=authenticate(get_unified_engine(),username,password)
+                except Exception:
+                    st.error('Không thể xác thực tài khoản. Kiểm tra database V2.'); return
+                if user is None:
+                    st.error('Tên đăng nhập hoặc mật khẩu không đúng, hoặc tài khoản đã khóa.'); return
+                end_session()
+                login_user(legacy_identity(user))
+                st.session_state['unified_uid']=user.user_id
+                st.rerun()
+        st.caption('Bản nghiên cứu cục bộ: mọi tài khoản hợp lệ truy cập cùng chức năng. Không dùng tài khoản demo.')
+
+
+def render_sidebar_navigation(user: dict[str, Any]):
+    # Called by existing pages as well as new pages; central main verifies login first.
+    with st.sidebar:
+        st.markdown('''<div class="sidebar-brand-box"><div><div class="sidebar-brand-title">CINEMA ANALYTICS</div><div class="sidebar-brand-sub">Nền tảng hỗ trợ quyết định</div></div></div>''',unsafe_allow_html=True)
+        for group,pages in PAGE_GROUPS:
+            st.markdown(f'<div class="sidebar-section-label">{_html.escape(group)}</div>',unsafe_allow_html=True)
+            for path,label,_ in pages:
+                st.page_link(path,label=label)
+        username=_html.escape(str(user.get('username','Người dùng')))
+        st.markdown(f'''<div class="sidebar-user-card"><div class="sidebar-user-name">{username}</div><div style="font-size:12px;color:#475569;margin-top:4px;">Không gian nghiên cứu toàn hệ thống</div></div>''',unsafe_allow_html=True)
+        st.caption('Dữ liệu V2 • cục bộ • mọi tài khoản có cùng chức năng')
+        if st.button('Đăng xuất',key='unified_logout',use_container_width=True):
+            end_session(); st.rerun()
+
+
+def render_standard_filters(user_role='MANAGER',fixed_cinema_key=None,show_cinema=True,show_date=True,show_source=True,key_prefix='filter_'):
+    """Compatible filter component for existing UI library; no role gate.
+    A fixed cinema is only a presentation/demo option, not authorization.
     """
-    Thanh bộ lọc chuẩn nghiệp vụ (Mục 3.3):
-    - Rạp:
-        * Nếu là STAFF (hoặc có fixed_cinema_key): Khóa cứng rạp được phân công, không cho chọn rạp khác.
-        * Nếu là MANAGER: Menu thả xuống chọn 'Tất cả cụm rạp' hoặc từng rạp cụ thể.
-    - Khoảng ngày:
-        * Tùy chọn nhanh: 30 ngày gần nhất, 7 ngày gần nhất, Hôm nay, Tháng này, Quý này, Tùy chọn ngày.
-    - Nguồn dữ liệu: Tất cả, MOCK (Mô phỏng), MANUAL (Nhập tay).
-    Trả về dict chứa các giá trị lọc đã chọn.
-    """
-    filters: dict[str, Any] = {}
-
-    with st.container():
-        st.markdown(
-            """
-            <div style="background:#F8FAFC; border:1px solid #E2E8F0; border-radius:8px; padding:12px 16px; margin-bottom:16px;">
-                <span style="font-weight:700; font-size:13px; color:#475569; text-transform:uppercase; letter-spacing:0.5px;">
-                    🔍 Bộ lọc dữ liệu chuẩn
-                </span>
-            </div>
-            """,
-            unsafe_allow_html=True,
-        )
-
-        cols = st.columns(3)
-
-        # 1. Bộ lọc Rạp
+    result={}
+    with st.container(border=True):
+        st.caption('BỘ LỌC DỮ LIỆU')
+        cols=st.columns(3)
         if show_cinema:
             with cols[0]:
-                if user_role == "STAFF":
-                    if fixed_cinema_key not in CINEMA_MAP:
-                        st.error("⛔ Tài khoản STAFF chưa được phân công cụm rạp hợp lệ.")
-                        st.stop()
-                    cinema_name = CINEMA_MAP[fixed_cinema_key]
-                    st.selectbox(
-                        "Cụm rạp phân công:",
-                        options=[cinema_name],
-                        index=0,
-                        disabled=True,
-                        key=f"{key_prefix}cinema_fixed",
-                        help="Tài khoản nhân viên được gán cố định theo rạp làm việc.",
-                    )
-                    filters["cinema_key"] = fixed_cinema_key
-                    filters["cinema_name"] = cinema_name
+                if fixed_cinema_key is not None:
+                    if fixed_cinema_key not in CINEMA_MAP: raise ValueError('Rạp không hợp lệ')
+                    ck=fixed_cinema_key
+                    st.selectbox('Rạp:',[CINEMA_MAP[ck]],disabled=True,key=key_prefix+'cinema_fixed')
                 else:
-                    cinema_options = ["Tất cả cụm rạp"] + list(CINEMA_MAP.values())
-                    selected_cinema = st.selectbox(
-                        "Cụm rạp:",
-                        options=cinema_options,
-                        index=0,
-                        key=f"{key_prefix}cinema_select",
-                    )
-                    if selected_cinema == "Tất cả cụm rạp":
-                        filters["cinema_key"] = None
-                        filters["cinema_name"] = "Tất cả cụm rạp"
-                    else:
-                        for k, v in CINEMA_MAP.items():
-                            if v == selected_cinema:
-                                filters["cinema_key"] = k
-                                filters["cinema_name"] = v
-                                break
-
-        # 2. Bộ lọc Thời gian
+                    ck=st.selectbox('Rạp:',[None,*CINEMA_MAP],format_func=lambda k:CINEMA_MAP.get(k,'Tất cả cụm rạp'),key=key_prefix+'cinema_select')
+                result.update(cinema_key=ck,cinema_name=CINEMA_MAP.get(ck,'Tất cả cụm rạp'))
         if show_date:
             with cols[1]:
-                date_presets = [
-                    "30 ngày gần nhất",
-                    "7 ngày gần nhất",
-                    "Hôm nay",
-                    "Tháng này",
-                    "Quý này",
-                    "Tùy chọn...",
-                ]
-                preset = st.selectbox(
-                    "Khoảng thời gian:",
-                    options=date_presets,
-                    index=0,
-                    key=f"{key_prefix}date_preset",
-                )
-
-                today = date.today()
-                if preset == "Hôm nay":
-                    start_d, end_d = today, today
-                elif preset == "7 ngày gần nhất":
-                    start_d, end_d = today - timedelta(days=7), today
-                elif preset == "30 ngày gần nhất":
-                    start_d, end_d = today - timedelta(days=30), today
-                elif preset == "Tháng này":
-                    start_d, end_d = today.replace(day=1), today
-                elif preset == "Quý này":
-                    quarter_month = ((today.month - 1) // 3) * 3 + 1
-                    start_d, end_d = today.replace(month=quarter_month, day=1), today
+                preset=st.selectbox('Khoảng thời gian:',['30 ngày gần nhất','7 ngày gần nhất','Hôm nay','Tháng này','Quý này','Tùy chọn...'],key=key_prefix+'date_preset')
+                today=date.today(); end=today
+                if preset=='Hôm nay': start=today
+                elif preset=='7 ngày gần nhất': start=today-timedelta(days=6)
+                elif preset=='30 ngày gần nhất': start=today-timedelta(days=29)
+                elif preset=='Tháng này': start=today.replace(day=1)
+                elif preset=='Quý này': start=today.replace(month=((today.month-1)//3)*3+1,day=1)
                 else:
-                    # Tùy chọn ngày tùy biến
-                    custom_dates = st.date_input(
-                        "Chọn ngày bắt đầu - kết thúc:",
-                        value=(today - timedelta(days=30), today),
-                        key=f"{key_prefix}custom_dates",
-                    )
-                    if isinstance(custom_dates, (tuple, list)) and len(custom_dates) == 2:
-                        start_d, end_d = custom_dates
-                    elif isinstance(custom_dates, (tuple, list)) and len(custom_dates) == 1:
-                        start_d = end_d = custom_dates[0]
-                    else:
-                        start_d = end_d = today
-
-                filters["start_date"] = start_d
-                filters["end_date"] = end_d
-                filters["date_label"] = f"{format_date(start_d)} → {format_date(end_d)}"
-
-        # 3. Bộ lọc Nguồn dữ liệu
+                    dates=st.date_input('Chọn ngày bắt đầu - kết thúc:',value=(today-timedelta(days=29),today),key=key_prefix+'custom_dates')
+                    if isinstance(dates,(tuple,list)) and dates: start,end=dates[0],dates[-1]
+                    elif isinstance(dates,date): start=end=dates
+                    else: start=end=today
+                result.update(start_date=start,end_date=end,date_label=f'{format_date(start)} → {format_date(end)}')
         if show_source:
             with cols[2]:
-                source_options = ["Tất cả", "MOCK (Mô phỏng)", "MANUAL (Nhập tay)"]
-                selected_source = st.selectbox(
-                    "Nguồn dữ liệu:",
-                    options=source_options,
-                    index=0,
-                    key=f"{key_prefix}source_select",
-                )
-                if "MOCK" in selected_source:
-                    filters["source"] = "MOCK"
-                elif "MANUAL" in selected_source:
-                    filters["source"] = "MANUAL"
-                else:
-                    filters["source"] = None
-
-    return filters
+                result['source']=st.selectbox('Nguồn dữ liệu:',[None,'MOCK','MANUAL'],format_func=lambda x:{None:'Tất cả','MOCK':'MOCK (Mô phỏng)','MANUAL':'MANUAL (Nhập tay)'}[x],key=key_prefix+'source_select')
+    return result
 
 
-# =============================================================================
-# 2. MÀN HÌNH ĐĂNG NHẬP (LOGIN SCREEN)
-# =============================================================================
-
-def render_login_screen() -> None:
-    """Hiển thị giao diện đăng nhập an toàn theo phong cách Figma Make."""
-    col_left, col_center, col_right = st.columns([1, 1.6, 1])
-
-    with col_center:
-        st.markdown(
-            """
-            <div style="text-align:center; margin-top:36px; margin-bottom:24px;">
-                <h1 style="color:#0F172A; font-size:24px; font-weight:800; letter-spacing:0.02em; margin:4px 0;">
-                    CINEMA ANALYTICS
-                </h1>
-                <p style="color:#475569; font-size:14px; margin:0;">
-                    Nền tảng hỗ trợ quyết định &amp; phân tích vận hành rạp phim
-                </p>
-            </div>
-            """,
-            unsafe_allow_html=True,
-        )
-
-        with st.container(border=True):
-            with st.form(key="login_form", clear_on_submit=False):
-                st.markdown("##### Đăng nhập hệ thống")
-                username = st.text_input("Tên đăng nhập:", placeholder="Nhập tài khoản (vd: manager hoặc staff)")
-                password = st.text_input("Mật khẩu:", type="password", placeholder="Nhập mật khẩu")
-
-                submitted = st.form_submit_button("Đăng nhập", type="primary", use_container_width=True)
-
-                if submitted:
-                    if not username or not password:
-                        st.warning("Vui lòng điền đầy đủ tên đăng nhập và mật khẩu.")
-                    else:
-                        with st.spinner("Đang xác thực tài khoản..."):
-                            user = authenticate_user(username, password)
-
-                            # Chế độ DEMO: chỉ bật tường minh khi CINEMA_DEMO_MODE=1
-                            # và đọc cấu hình từ bên ngoài repo (không hardcode mật khẩu).
-                            if not user and is_demo_mode_enabled():
-                                user = authenticate_demo_user(username, password)
-
-                            if user:
-                                login_user(user)
-                                st.success("Đăng nhập thành công! Đang chuyển hướng...")
-                                st.rerun()
-                            else:
-                                st.error("❌ Tên đăng nhập hoặc mật khẩu không chính xác.")
-
-        # Thông tin hướng dẫn đăng nhập
-        if is_demo_mode_enabled():
-            st.markdown(
-                """
-                <div style="margin-top:20px; padding:12px 14px; background:#FFFBEB; border:1px dashed #FDE68A; border-radius:8px; font-size:12px; color:#92400E;">
-                    <strong>⚠️ Chế độ DEMO đang bật (CINEMA_DEMO_MODE=1):</strong><br>
-                    Tài khoản demo được nạp từ cấu hình bên ngoài repository (<code>CINEMA_DEMO_USERS_JSON</code> hoặc <code>CINEMA_DEMO_CONFIG_PATH</code>).<br>
-                    <em>Chế độ demo chỉ dùng cho nghiên cứu — tắt biến môi trường khi vận hành thật.</em>
-                </div>
-                """,
-                unsafe_allow_html=True,
-            )
-        else:
-            st.markdown(
-                """
-                <div style="margin-top:20px; padding:12px 14px; background:#F8FAFC; border:1px dashed #CBD5E1; border-radius:8px; font-size:12px; color:#64748B;">
-                    <strong>💡 Đăng nhập bằng tài khoản PostgreSQL:</strong><br>
-                    Tạo tài khoản bằng lệnh: <code>python etl/create_user.py</code><br>
-                    <em>Nếu chưa có cơ sở dữ liệu, liên hệ quản trị viên hệ thống.</em>
-                </div>
-                """,
-                unsafe_allow_html=True,
-            )
-
-
-# =============================================================================
-# 3. SIDEBAR ĐIỀU HƯỚNG THEO VAI TRÒ (MỤC 3.2)
-# =============================================================================
-
-def render_sidebar_navigation(user: dict[str, Any]) -> None:
-    """Hiển thị sidebar thông tin user và cây menu điều hướng theo vai trò (Figma Make shell)."""
-    role = user.get("role", "STAFF")
-    username = user.get("username", "Người dùng")
-    cinema_key = user.get("cinema_key")
-
-    with st.sidebar:
-        # Brand header theo Figma Make (clean typography)
-        st.markdown(
-            """
-            <div class="sidebar-brand-box">
-                <div>
-                    <div class="sidebar-brand-title">CINEMA ANALYTICS</div>
-                    <div class="sidebar-brand-sub">Nền tảng hỗ trợ quyết định</div>
-                </div>
-            </div>
-            """,
-            unsafe_allow_html=True,
-        )
-
-        st.markdown('<div class="sidebar-section-label">QUẢN LÝ RẠP PHIM</div>', unsafe_allow_html=True)
-
-        # Điều hướng danh mục theo vai trò (Server-side RBAC)
-        if role == "STAFF":
-            st.page_link("pages/4_Review_Analytics.py", label="Phản hồi khách hàng")
-        else:
-            st.page_link("pages/8_Bao_cao_cuoi_ngay.py", label="Báo cáo cuối ngày")
-            st.page_link("pages/1_KPI_Dashboard.py",    label="Tổng quan kinh doanh")
-            st.page_link("pages/2_RFM_Segmentation.py", label="Nhóm khách hàng")
-            st.page_link("pages/3_Forecasting.py",      label="Dự báo lượng khách")
-            st.page_link("pages/4_Review_Analytics.py", label="Phản hồi khách hàng")
-            st.page_link("pages/5_DSS_Dashboard.py",    label="Đề xuất cải thiện")
-            st.page_link("pages/6_What_If_Analysis.py", label="Mô phỏng kinh doanh")
-
-            st.markdown('<div class="sidebar-section-label">NGHIÊN CỨU & KIỂM ĐỊNH</div>', unsafe_allow_html=True)
-            st.page_link("pages/7_NLP_Model_Evaluation.py", label="Đánh giá mô hình NLP")
-            st.page_link("pages/0_Thu_vien_thanh_phan.py", label="Thư viện thành phần")
-
-        # Khối thông tin không gian nghiên cứu
-        st.markdown(
-            """
-            <div class="sidebar-research-card">
-                <div style="font-weight:600; font-size:13px; color:#334155;">Không gian nghiên cứu</div>
-                <div style="font-size:12px; color:#475569; margin-top:4px; line-height:1.45;">
-                    Dữ liệu nội bộ · Chỉ dành cho người dùng được phân quyền.
-                </div>
-            </div>
-            """,
-            unsafe_allow_html=True,
-        )
-
-        # Thẻ thông tin người dùng & đăng xuất
-        cinema_info = (
-            f"{CINEMA_MAP.get(cinema_key, f'Rạp ID {cinema_key}')}"
-            if role == "STAFF" and cinema_key
-            else "Toàn hệ thống (3 cụm rạp)"
-        )
-        role_badge = (
-            badge("MANAGER", level="info") if role == "MANAGER" else badge(f"STAFF · CN0{cinema_key or '?'}", level="info")
-        )
-
-        safe_username = _html.escape(str(username))
-        safe_cinema_info = _html.escape(str(cinema_info))
-
-        st.markdown(
-            f"""
-            <div class="sidebar-user-card">
-                <div class="sidebar-user-name">{safe_username}</div>
-                <div style="margin: 6px 0 4px 0;">{role_badge}</div>
-                <div style="font-size:12px; color:#475569; margin-top:4px;">{safe_cinema_info}</div>
-                <div style="font-size:11px; color:#94A3B8; margin-top:2px;">Phiên làm việc: 8 giờ</div>
-            </div>
-            """,
-            unsafe_allow_html=True,
-        )
-
-        if st.button("Đăng xuất", type="secondary", use_container_width=True):
-            logout_user()
-            st.rerun()
-
-
-# =============================================================================
-# 4. TRANG CHÍNH (MAIN HOME PAGE KHI ĐÃ ĐĂNG NHẬP)
-# =============================================================================
-
-def render_home_page(user: dict[str, Any]) -> None:
-    """Hiển thị bảng điều khiển vận hành cho Quản lý hoặc không gian nhân viên."""
-    role = user.get("role", "STAFF")
-    username = user.get("username", "")
-    cinema_key = user.get("cinema_key")
-
+def render_home_page(user: dict[str,Any]):
+    from sqlalchemy import text
+    from core.operations import aggregate_kpis
+    from app.operations_portal import fmt
+    engine=get_unified_engine()
     render_sidebar_navigation(user)
+    page_header('Trang chủ',f"Xin chào, {user['username']}!",'Tổng quan dữ liệu và hỗ trợ quyết định tại rạp.',user=None)
+    ck=st.selectbox('Xem theo cụm rạp:',[None,*CINEMA_MAP],format_func=lambda k:CINEMA_MAP.get(k,'Tất cả cụm rạp'),key='unified_home_cinema')
+    with read_transaction(engine) as conn:
+        where=' WHERE cinema_key=:ck' if ck is not None else ''
+        params={'ck':ck} if ck is not None else {}
+        last=conn.execute(text('SELECT max(full_date) FROM cinema_dw.vw_ops_daily_kpi'+where),params).scalar_one_or_none()
+        if last is None:
+            st.info('Chưa có dữ liệu giao dịch.'); return
+        start=last-timedelta(days=6)
+        rows=conn.execute(text('SELECT * FROM cinema_dw.vw_ops_daily_kpi WHERE full_date BETWEEN :start AND :end'+(' AND cinema_key=:ck' if ck is not None else '')),{**params,'start':start,'end':last}).mappings().all()
+        metrics=aggregate_kpis(rows)
+        report_count=conn.execute(text('SELECT count(*) FROM cinema_dw.daily_manager_report WHERE report_date=:today'+(' AND cinema_key=:ck' if ck is not None else '')),{**params,'today':date.today()}).scalar_one()
+        fc_last=conn.execute(text('SELECT max(target_date) FROM cinema_dw.forecast_result WHERE is_test=FALSE'+(' AND cinema_key=:ck' if ck is not None else '')),params).scalar_one_or_none()
+        review_last=conn.execute(text('SELECT max(published_date) FROM cinema_dw.review_raw'+where),params).scalar_one_or_none()
+    section_header('Số liệu giao dịch V2',f'{format_date(start)} – {format_date(last)} · Dữ liệu lịch sử mô phỏng')
+    labels=(('Doanh thu vé','ticket_revenue_clean','money'),('Doanh thu F&B','fnb_revenue_clean','money'),('Số vé sạch','admits_proxy','count'),('SPP ước tính','spp_proxy','money'),('Mua kèm F&B','attach_rate','rate'))
+    for col,(label,key,kind) in zip(st.columns(5),labels):
+        with col: kpi_card(label,fmt(metrics[key],kind))
+    st.caption('SPP = F&B sạch khớp giao dịch vé sạch / số vé sạch. Không cộng báo cáo nhập tay; số vé không phải lượt soát vé thực tế.')
+    section_header('Tình trạng vận hành')
+    for col,label,value in zip(st.columns(3),('Báo cáo hôm nay','Ngày cuối dự báo đã lưu','Ngày đánh giá mới nhất'),(str(report_count),format_date(fc_last) if fc_last else 'Chưa có',format_date(review_last) if review_last else 'Chưa có')):
+        with col: kpi_card(label,value)
+    st.caption('Ngày cuối dự báo không xác nhận dự báo còn hiệu lực. Kiểm tra trang Dự báo để xem độ mới và chất lượng.')
+    section_header('Thao tác nhanh')
+    for col,path,label in zip(st.columns(4),('pages/9_Doanh_thu_V2.py','pages/12_Operations_Hub.py','pages/8_Bao_cao_cuoi_ngay.py','pages/4_Review_Analytics.py'),('Doanh thu','Vận hành & F&B','Báo cáo cuối ngày','Phản hồi khách hàng')):
+        with col: st.page_link(path,label=label)
 
-    page_header(
-        module_name="Trang chủ",
-        title=f"Xin chào, {username}!",
-        subtitle="Bảng điều khiển vận hành hằng ngày của hệ thống rạp chiếu phim.",
-        eyebrow="CINEMA ANALYTICS / KHÔNG GIAN VẬN HÀNH",
-        user=user,
-    )
 
-    if role != "MANAGER":
-        notice(
-            "Bạn đang ở không gian làm việc dành cho nhân viên rạp. "
-            "Chọn mục bên dưới để xem và theo dõi phản hồi khách hàng tại rạp được phân công.",
-            type="info",
-        )
-        st.markdown("#### Truy cập nhanh")
-        st.page_link("pages/4_Review_Analytics.py", label="⭐ Phản hồi khách hàng")
+def main():
+    st.set_page_config(page_title='Cinema Analytics DW — Hệ thống phân tích rạp phim',page_icon='🎬',layout='wide')
+    try:
+        assert_runtime(os.environ)
+        if not hasattr(st,'navigation') or not hasattr(st,'Page'):
+            raise RuntimeError('Cần Streamlit >= 1.36.')
+        engine=get_unified_engine()
+        # Verify on every rerun before routing; never silently fall back to V1 DB.
+        verify_database(engine)
+        init_session_state()
+        user=live_session(engine)
+    except Exception as exc:
+        st.error('Không thể khởi động hệ thống nghiên cứu V2.')
+        if isinstance(exc,RuntimeError): st.write(str(exc))
+        else: st.caption(type(exc).__name__)
+        st.caption('Khởi động bằng python scripts/run_cinema.py. Không sửa DB_NAME trong .env.')
+        st.stop()
+    if user is None:
+        st.navigation([st.Page(render_login_screen,title='Đăng nhập',default=True)],position='hidden').run()
         return
-
-    # --- MANAGER OPERATIONAL COCKPIT ---
-    from app.data_access import load_operational_overview
-    from app.ui.components import kpi_card
-    from app.ui.format import format_currency, format_percent
-    from core.daily_report import format_metric_value
-
-    col_sel, col_cta = st.columns([2, 1])
-    with col_sel:
-        cinema_opts = ["Tất cả cụm rạp"] + list(CINEMA_MAP.values())
-        selected_cinema = st.selectbox("Xem theo cụm rạp:", options=cinema_opts, key="home_cinema_select")
-        sel_ck = None
-        if selected_cinema != "Tất cả cụm rạp":
-            sel_ck = next((k for k, v in CINEMA_MAP.items() if v == selected_cinema), None)
-    with col_cta:
-        st.markdown("<div style='padding-top:26px;'></div>", unsafe_allow_html=True)
-        st.page_link("pages/8_Bao_cao_cuoi_ngay.py", label="📝 Nhập báo cáo cuối ngày", use_container_width=True)
-
-    ov = load_operational_overview(sel_ck)
-    if ov.get("status") == "ERROR":
-        notice("⚠️ Chưa kết nối được cơ sở dữ liệu vận hành. Một số chỉ số có thể tạm thời trống.", type="warning")
-
-    latest_d = ov.get("latest_date")
-    latest_d_str = format_date(latest_d) if latest_d else "Chưa có dữ liệu"
-    source_vi = (
-        "Báo cáo cuối ngày của quản lý"
-        if ov.get("latest_source") == "MANAGER_REPORT"
-        else "Dữ liệu giao dịch hệ thống"
-    )
-
-    section_header(
-        f"Số liệu mới nhất ({latest_d_str})",
-        f"Cụm rạp: {selected_cinema} · Nguồn: {source_vi}",
-        icon="📊",
-    )
-
-    k1, k2, k3, k4, k5 = st.columns(5)
-    with k1:
-        kpi_card("Doanh thu vé", float(ov.get("ticket_revenue") or 0), compact_currency=True, icon="🎟️")
-    with k2:
-        kpi_card("Doanh thu bắp nước", float(ov.get("fnb_revenue") or 0), compact_currency=True, icon="🍿")
-    with k3:
-        kpi_card("Lượt khách", int(ov.get("admissions") or 0), unit="lượt", icon="👥")
-    with k4:
-        occ_val = ov.get("occupancy")
-        kpi_card(
-            "Tỷ lệ lấp đầy",
-            format_metric_value(occ_val, "pct2") if occ_val is not None else "Chưa xác định",
-            icon="💺",
-        )
-    with k5:
-        tgt_val = ov.get("target_achievement")
-        kpi_card(
-            "Đạt mục tiêu",
-            format_metric_value(tgt_val, "pct1") if tgt_val is not None else "Chưa xác định",
-            icon="🎯",
-        )
-
-    section_header("Tình trạng vận hành", icon="🚦")
-    s1, s2, s3, s4 = st.columns(4)
-    with s1:
-        today_ok = ov.get("today_report_submitted", False)
-        today_cnt = ov.get("today_reports_count", 0)
-        kpi_card(
-            "Báo cáo hôm nay",
-            f"Đã nhập ({today_cnt})" if today_ok else "Chưa nhập",
-            icon="✅" if today_ok else "📝",
-        )
-    with s2:
-        fc_valid = ov.get("forecast_valid", False)
-        kpi_card(
-            "Dự báo 14 ngày",
-            ov.get("forecast_status_label", "Chưa có dự báo"),
-            icon="📈" if fc_valid else "⚠️",
-        )
-    with s3:
-        issues_cnt = int(ov.get("issues_count") or 0)
-        kpi_card(
-            "Vấn đề cần chú ý",
-            f"{issues_cnt} suất",
-            icon="🚩" if issues_cnt > 0 else "✅",
-        )
-    with s4:
-        rev_sync = ov.get("latest_review_sync")
-        rev_str = rev_sync.strftime("%d/%m/%Y %H:%M") if hasattr(rev_sync, "strftime") else (str(rev_sync)[:16] if rev_sync else "Chưa đồng bộ")
-        kpi_card("Đánh giá Google Maps", rev_str, icon="⭐")
-
-    section_header("Thao tác nhanh", icon="⚡")
-    q1, q2, q3, q4, q5 = st.columns(5)
-    with q1:
-        st.page_link("pages/8_Bao_cao_cuoi_ngay.py", label="📝 Nhập báo cáo cuối ngày")
-    with q2:
-        st.page_link("pages/1_KPI_Dashboard.py", label="📊 Xem doanh thu")
-    with q3:
-        st.page_link("pages/3_Forecasting.py", label="📈 Xem dự báo")
-    with q4:
-        st.page_link("pages/4_Review_Analytics.py", label="⭐ Xem phản hồi khách hàng")
-    with q5:
-        st.page_link("pages/5_DSS_Dashboard.py", label="💡 Xem vấn đề cần cải thiện")
+    # A single navigation registry exposes all old and new pages only after login.
+    pages=[st.Page(path,title=label,url_path=url,default=(path==HOME)) for _,group in PAGE_GROUPS for path,label,url in group]
+    chosen=st.navigation(pages,position='hidden')
+    st.markdown('<style>.page-breadcrumb > div:last-child {display:none}</style>',unsafe_allow_html=True)
+    if chosen.url_path in LEGACY_ANALYSIS:
+        st.warning('Đối chiếu nghiên cứu: trang giữ công thức V1 trên cùng dữ liệu V2. SPP, Attach Rate và Occupancy có thể khác định nghĩa V2. Không sử dụng làm chỉ số vận hành chuẩn.')
+    chosen.run()
 
 
-# =============================================================================
-# 5. ENTRYPOINT CHÍNH CỦA APP
-# =============================================================================
-
-def main() -> None:
-    setup_page("Cinema Analytics DW — Hệ Thống Phân Tích Rạp Phim", "🎬")
-    init_session_state()
-
-    if not is_authenticated():
-        render_login_screen()
-    else:
-        user = get_current_user()
-        render_home_page(user)
-
-
-if __name__ == "__main__":
+if __name__=='__main__':
     main()
-
