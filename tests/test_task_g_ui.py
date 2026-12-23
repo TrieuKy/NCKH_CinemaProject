@@ -12,24 +12,74 @@ from __future__ import annotations
 
 from datetime import datetime
 from pathlib import Path
+
+import pytest
+from sqlalchemy import text
 from streamlit.testing.v1 import AppTest
+
+from app.data_access import get_db_engine
+from etl.db import assert_isolated_test_db
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
+@pytest.fixture(autouse=True)
+def _unified_test_runtime(monkeypatch):
+    """Chạy AppTest với runtime hợp nhất V2 trên database cô lập cinema_dw_migration_test."""
+    monkeypatch.setenv("CINEMA_UNIFIED_RESEARCH", "1")
+    monkeypatch.setenv("DB_NAME", "cinema_dw_migration_test")
+    monkeypatch.setenv("CINEMA_DEMO_MODE", "0")
+    get_db_engine.clear()
+    yield
+    get_db_engine.clear()
+
+
+def _fetch_real_user(username: str = "manager") -> dict:
+    engine = get_db_engine()
+    assert_isolated_test_db(engine)
+    with engine.connect() as conn:
+        row = conn.execute(
+            text(
+                "SELECT user_id, username, role, cinema_key "
+                "FROM cinema_dw.app_user "
+                "WHERE username = :uname AND is_active = TRUE"
+            ),
+            {"uname": username},
+        ).mappings().first()
+    assert row is not None, f"Không tìm thấy tài khoản thật '{username}' trong cinema_dw_migration_test."
+    return {
+        "user_id": str(row["user_id"]),
+        "username": str(row["username"]),
+        "role": str(row["role"]),
+        "cinema_key": row["cinema_key"],
+    }
+
+
 def _login_app(role: str = "MANAGER", cinema_key=None) -> AppTest:
     now = datetime.now()
-    user = {
-        "user_id": f"demo-{role.lower()}",
-        "username": f"{role.lower()}_test",
-        "role": role,
-        "cinema_key": cinema_key,
-        "login_time": now,
-    }
+    if role == "MANAGER":
+        db_user = _fetch_real_user("manager")
+        user = {
+            "user_id": db_user["user_id"],
+            "username": db_user["username"],
+            "role": "MANAGER",
+            "cinema_key": None,
+            "login_time": now,
+        }
+    else:
+        db_user = _fetch_real_user("staff_cn01")
+        user = {
+            "user_id": db_user["user_id"],
+            "username": db_user["username"],
+            "role": "STAFF",
+            "cinema_key": cinema_key if cinema_key is not None else 1,
+            "login_time": now,
+        }
     at = AppTest.from_file(str(ROOT / "app/main.py"), default_timeout=30)
     at.session_state["logged_in"] = True
     at.session_state["user"] = user
     at.session_state["login_time"] = now
+    at.session_state["unified_uid"] = user["user_id"]
     at.run()
     return at
 
@@ -41,6 +91,26 @@ def test_home_page_has_no_json_or_dev_filter():
     all_md = " ".join(m.value for m in at.markdown)
     assert "Trải nghiệm thanh bộ lọc chuẩn" not in all_md
     assert "Tình trạng vận hành" in all_md
+
+
+def test_unified_live_session_rejects_fake_injected_user():
+    now = datetime.now()
+    fake_user = {
+        "user_id": "demo-manager",
+        "username": "manager_test",
+        "role": "MANAGER",
+        "cinema_key": None,
+        "login_time": now,
+    }
+    at = AppTest.from_file(str(ROOT / "app/main.py"), default_timeout=30)
+    at.session_state["logged_in"] = True
+    at.session_state["user"] = fake_user
+    at.session_state["login_time"] = now
+    at.run()
+    assert not at.exception
+    all_md = " ".join(m.value for m in at.markdown)
+    assert "Đăng nhập hệ thống" in all_md
+    assert "Tình trạng vận hành" not in all_md
 
 
 def test_daily_report_page_manager_renders_and_staff_blocked():

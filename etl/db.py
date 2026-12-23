@@ -124,6 +124,67 @@ def test_connection(engine: Engine) -> bool:
         return False
 
 
+OPERATIONAL_DB_NAME = "cinema_dw"
+DEFAULT_TEST_DB_NAME = "cinema_dw_test"
+
+
+def assert_isolated_test_db(engine: Engine) -> str:
+    """
+    Fail-closed guard: từ chối chạy test có ghi/xóa dữ liệu trên DB vận hành 'cinema_dw'.
+    Kiểm tra cả URL database lẫn `SELECT current_database()` thực tế từ PostgreSQL.
+    """
+    url_db = str(getattr(engine.url, "database", "") or "").strip()
+    if not url_db or url_db.lower() == OPERATIONAL_DB_NAME:
+        raise RuntimeError(
+            f"FAIL-CLOSED GUARD: Từ chối chạy kiểm thử ghi dữ liệu trên DB vận hành '{url_db or OPERATIONAL_DB_NAME}'."
+        )
+    if "test" not in url_db.lower():
+        raise RuntimeError(
+            f"FAIL-CLOSED GUARD: Tên DB kiểm thử '{url_db}' không chứa 'test' — từ chối thực thi để bảo vệ dữ liệu."
+        )
+
+    with engine.connect() as conn:
+        actual_db = str(conn.execute(text("SELECT current_database()")).scalar() or "").strip()
+
+    if not actual_db or actual_db.lower() == OPERATIONAL_DB_NAME or "test" not in actual_db.lower():
+        raise RuntimeError(
+            f"FAIL-CLOSED GUARD: Kết nối thực tế trỏ tới '{actual_db}', không phải DB kiểm thử cô lập."
+        )
+    return actual_db
+
+
+def get_test_engine(echo: bool = False) -> Engine:
+    """
+    Tạo SQLAlchemy Engine trỏ tới DB kiểm thử cô lập (mặc định 'cinema_dw_test')
+    và bắt buộc qua fail-closed guard `assert_isolated_test_db`.
+    """
+    load_dotenv(ROOT / ".env", override=False)
+
+    host = os.getenv("DB_HOST", "localhost")
+    port = os.getenv("DB_PORT", "5432")
+    test_db = os.getenv("TEST_DB_NAME", DEFAULT_TEST_DB_NAME).strip() or DEFAULT_TEST_DB_NAME
+    user = os.getenv("DB_USER", "postgres")
+    pwd = os.getenv("DB_PASSWORD", "")
+
+    if test_db.lower() == OPERATIONAL_DB_NAME:
+        raise RuntimeError(
+            "FAIL-CLOSED GUARD: TEST_DB_NAME không được phép trùng với DB vận hành 'cinema_dw'."
+        )
+
+    url = URL.create(
+        drivername="postgresql+psycopg2",
+        username=user,
+        password=pwd,
+        host=host,
+        port=int(port),
+        database=test_db,
+    )
+    logger.info("Khởi tạo test engine: %s", url.render_as_string(hide_password=True))
+    engine = create_engine(url, echo=echo, pool_pre_ping=True, future=True)
+    assert_isolated_test_db(engine)
+    return engine
+
+
 # ---------------------------------------------------------------------------
 # Chạy trực tiếp để kiểm tra nhanh: python etl/db.py
 # ---------------------------------------------------------------------------

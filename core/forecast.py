@@ -1191,19 +1191,34 @@ def check_daily_admissions_readiness(
 
 
 def _build_daily_admissions_features(df: pd.DataFrame) -> pd.DataFrame:
-    """Tạo đặc trưng trễ và lịch cho chuỗi lượt khách hằng ngày (không rò rỉ tương lai)."""
+    """
+    Tạo đặc trưng trễ và lịch theo ĐÚNG LỊCH NGÀY (calendar-aligned) cho chuỗi lượt khách hằng ngày:
+    - Reindex theo chuỗi ngày liên tục `freq='D'` trước khi shift(7)/shift(14)/rolling(7).
+    - Không điền 0 cho ngày thiếu báo cáo (giữ NaN để tránh hiểu nhầm ngày thiếu là 0 khách).
+    - Chỉ giữ lại các ngày thực tế có báo cáo để huấn luyện/kiểm định.
+    """
     official_holidays, peak_days = get_holiday_sets(2024, 2028)
     work = df.sort_values("target_date").copy()
-    dt_idx = pd.to_datetime(work["target_date"])
-    work["day_of_week"] = dt_idx.dt.day_of_week
-    work["is_weekend"] = (work["day_of_week"] >= 5).astype(int)
-    work["is_holiday"] = work["target_date"].isin(official_holidays).astype(int)
-    work["is_peak_day"] = work["target_date"].isin(peak_days).astype(int)
-    work["lag_7"] = work["admissions"].shift(7)
-    work["lag_14"] = work["admissions"].shift(14)
-    work["rolling_7_mean"] = work["admissions"].shift(1).rolling(7, min_periods=1).mean()
-    work["rolling_7_std"] = work["admissions"].shift(1).rolling(7, min_periods=1).std().fillna(0.0)
-    return work
+    work["target_date"] = pd.to_datetime(work["target_date"])
+    work = work.drop_duplicates(subset=["target_date"], keep="last").set_index("target_date")
+
+    full_idx = pd.date_range(work.index.min(), work.index.max(), freq="D")
+    reindexed = work.reindex(full_idx)
+
+    # Tính lag/rolling trên trục ngày liên tục (ngày thiếu báo cáo vẫn là NaN, không thay bằng 0)
+    reindexed["lag_7"] = reindexed["admissions"].shift(7)
+    reindexed["lag_14"] = reindexed["admissions"].shift(14)
+    reindexed["rolling_7_mean"] = reindexed["admissions"].shift(1).rolling(7, min_periods=1).mean()
+    reindexed["rolling_7_std"] = reindexed["admissions"].shift(1).rolling(7, min_periods=1).std().fillna(0.0)
+
+    valid = reindexed[reindexed["admissions"].notna()].copy()
+    valid["target_date"] = valid.index.date
+    dt_idx = pd.to_datetime(valid["target_date"])
+    valid["day_of_week"] = dt_idx.dt.day_of_week
+    valid["is_weekend"] = (valid["day_of_week"] >= 5).astype(int)
+    valid["is_holiday"] = valid["target_date"].isin(official_holidays).astype(int)
+    valid["is_peak_day"] = valid["target_date"].isin(peak_days).astype(int)
+    return valid.reset_index(drop=True)
 
 
 def _train_and_rollout_daily_admissions(

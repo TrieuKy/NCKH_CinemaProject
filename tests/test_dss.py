@@ -154,7 +154,7 @@ def test_rfm_k_mismatch_and_churn_risk():
             },
         ]
     )
-    res = evaluate_rfm_rules(prof_k3)
+    res = evaluate_rfm_rules(prof_k3, reference_date=date(2026, 11, 25))
     rule_ids = {d.rule_id for d in res}
     assert "RFM-K-MISMATCH" in rule_ids
     assert "RFM-CHURN-RISK" in rule_ids

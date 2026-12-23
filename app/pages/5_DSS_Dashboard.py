@@ -39,7 +39,7 @@ from app.ui.components import (
 )
 from app.ui.charts import apply_chart_theme
 from app.ui.format import format_date
-from app.data_access import CINEMA_MAP, get_db_engine
+from app.data_access import CINEMA_MAP, get_db_engine, load_ticket_audit_summary
 
 # ---------------------------------------------------------------------------
 setup_page("Đề xuất cải thiện — Cinema Analytics", "💡")
@@ -266,6 +266,78 @@ attn.append("Hệ thống không tự động thực thi bất kỳ thay đổi 
 attention_box(attn, title="Điều gì cần chú ý?", level="warning" if urgent_count > 0 else "info")
 
 # ---------------------------------------------------------------------------
+# KIỂM TRA DỮ LIỆU BÁN VÉ THEO BẰNG CHỨNG (3 NHÓM)
+# ---------------------------------------------------------------------------
+section_header("Kiểm tra dữ liệu bán vé theo bằng chứng", icon="🔎")
+audit_res = load_ticket_audit_summary(dss_cinema_key)
+if audit_res.get("status") == "OK":
+    asym = audit_res.get("summary", {})
+    total_txns = int(asym.get("total_txns") or 0)
+    total_showtimes = int(asym.get("total_showtimes") or 0)
+    x_showtimes = int(asym.get("review_required_showtimes") or 0)
+    priority_txns = int(asym.get("priority_action_txns") or 0)
+    reconcil_txns = int(asym.get("reconciliation_txns") or 0)
+    promo_txns = int(asym.get("promo_info_txns") or 0)
+    valid_promo = int(asym.get("valid_promotion_txns") or 0)
+    action_txns = priority_txns + reconcil_txns
+    action_txn_rate = (action_txns / total_txns * 100.0) if total_txns else 0.0
+    showtime_rate = (x_showtimes / total_showtimes * 100.0) if total_showtimes else 0.0
+    impact_vnd = float(asym.get("estimated_impact_vnd") or 0.0)
+
+    t1, t2, t3 = st.columns(3)
+    with t1:
+        with st.container(border=True):
+            st.markdown("**1. Cần xử lý ưu tiên**")
+            st.markdown(f"**{priority_txns:,} / {total_txns:,}** giao dịch ({(priority_txns / total_txns * 100.0) if total_txns else 0.0:.2f}%)")
+            st.caption(
+                f"Suất chiếu: **{int(asym.get('confirmed_error_showtimes') or 0):,} / {total_showtimes:,}**. "
+                "Chỉ gồm sai dữ liệu cấu trúc hoặc lỗi đã đối soát và xác nhận."
+            )
+    with t2:
+        with st.container(border=True):
+            st.markdown("**2. Cần đối chiếu**")
+            st.markdown(f"**{reconcil_txns:,} / {total_txns:,}** giao dịch ({(reconcil_txns / total_txns * 100.0) if total_txns else 0.0:.2f}%)")
+            st.caption(
+                f"Suất chiếu: **{int(asym.get('reconciliation_showtimes') or 0):,} / {total_showtimes:,}**. "
+                f"Chênh lệch doanh thu (kể cả vượt giá niêm yết thiếu phụ phí): **{int(asym.get('revenue_diff_txns') or 0):,}**; "
+                f"số lượng lớn (vé đoàn): **{int(asym.get('group_qty_txns') or 0):,}**. "
+                f"Giá trị đối chiếu: **{impact_vnd:,.0f} đ**."
+            )
+    with t3:
+        with st.container(border=True):
+            st.markdown("**3. Thông tin khuyến mãi**")
+            st.markdown(f"**{promo_txns:,} / {total_txns:,}** giao dịch ({(promo_txns / total_txns * 100.0) if total_txns else 0.0:.2f}%)")
+            st.caption(
+                f"Đã xác minh: **{valid_promo:,}**; khớp giảm 100%: **{int(asym.get('discount_math_matched_txns') or 0):,}**; "
+                f"vé 0đ thiếu chứng từ: **{int(asym.get('unverified_zero_price_txns') or 0):,}**. Không mặc định là lỗi."
+            )
+
+    st.caption(
+        f"Tỷ lệ giao dịch cần đối chiếu/xử lý: **{action_txn_rate:.2f}%** ({action_txns:,}/{total_txns:,} giao dịch) "
+        f"| Suất chiếu liên quan: **{showtime_rate:.2f}%** ({x_showtimes:,}/{total_showtimes:,} suất)."
+    )
+
+    showtime_df = audit_res.get("showtimes")
+    if isinstance(showtime_df, pd.DataFrame) and not showtime_df.empty:
+        with st.expander("📋 Chi tiết suất chiếu cần xử lý / đối chiếu (ưu tiên theo mức độ ảnh hưởng)", expanded=False):
+            disp_df = showtime_df.rename(columns={
+                "cinema_name": "Rạp",
+                "full_date": "Ngày chiếu",
+                "movie_title": "Phim",
+                "time_of_day": "Giờ chiếu",
+                "room_name": "Phòng chiếu",
+                "total_txns": "Tổng giao dịch",
+                "reconciliation_txns": "Cần đối chiếu",
+                "confirmed_error_txns": "Lỗi xác nhận",
+                "valid_promotion_txns": "KM hợp lệ",
+                "estimated_impact_vnd": "Giá trị ảnh hưởng (VND)",
+                "severity_level": "Mức ưu tiên",
+            })
+            data_table(disp_df, download_name="suat_chieu_can_kiem_tra.csv", key="dss_audit_showtimes", max_rows=30)
+elif audit_res.get("status") == "ERROR":
+    st.warning("⚠️ Không thể tải chi tiết kiểm tra dữ liệu bán vé từ cơ sở dữ liệu.")
+
+# ---------------------------------------------------------------------------
 # DANH SÁCH ĐỀ XUẤT CHO QUẢN LÝ
 # ---------------------------------------------------------------------------
 section_header("Danh sách việc nên xem xét", icon="📋")
@@ -440,3 +512,17 @@ with st.expander("🔬 Thông tin kỹ thuật & kiểm định (dành cho nghi�
         })
     if rows:
         data_table(pd.DataFrame(rows), download_name="dss_decisions.csv", key="dss_export", max_rows=50)
+    if audit_res.get("status") == "OK":
+        asym = audit_res.get("summary", {})
+        st.markdown("**Đối chiếu phân loại giao dịch vé (Gốc nghiên cứu vs. Tầng kiểm tra G.11.2):**")
+        st.json({
+            "raw_anomaly_txns": asym.get("raw_anomaly_txns", 0),
+            "raw_anomaly_showtimes": asym.get("raw_anomaly_showtimes", 0),
+            "no_anomaly_detected_txns": asym.get("no_anomaly_detected_txns", 0),
+            "discount_math_matched_txns": asym.get("discount_math_matched_txns", 0),
+            "valid_promotion_txns": asym.get("valid_promotion_txns", 0),
+            "needs_review_txns": asym.get("needs_review_txns", 0),
+            "confirmed_error_txns": asym.get("confirmed_error_txns", 0),
+            "review_required_showtimes": asym.get("review_required_showtimes", 0),
+            "raw_definitions": "price_zero, revenue_mismatch, qty_spike (is_anomaly=1 trên fact_ticket / vw_anomaly_showtime)",
+        })

@@ -148,22 +148,27 @@ def test_validation_blocks_staff_negative_and_future_date():
     assert len(errs_neg) >= 3
 
 
-def test_save_duplicate_and_revision_history_in_postgres():
-    from etl.db import get_engine
+def test_save_duplicate_and_revision_history_in_postgres(isolated_db_engine):
+    from etl.db import assert_isolated_test_db
 
-    engine = get_engine()
+    engine = isolated_db_engine
+    assert_isolated_test_db(engine)
     test_date = date(2024, 1, 15)  # Ngày tách biệt để không ảnh hưởng dữ liệu vận hành
     test_cinema = 1
     manager_user = {"role": "MANAGER", "username": "pytest_mgr", "user_id": "demo-mgr"}
     staff_user = {"role": "STAFF", "username": "pytest_staff", "user_id": "demo-staff"}
 
-    # Dọn trước nếu còn dư
+    # Chỉ dọn bản ghi do chính fixture test này tạo từ lần chạy lỗi trước (nếu có)
     with engine.begin() as conn:
         conn.execute(
-            text("DELETE FROM cinema_dw.daily_manager_report WHERE cinema_key = :c AND report_date = :d"),
+            text("""
+                DELETE FROM cinema_dw.daily_manager_report
+                WHERE cinema_key = :c AND report_date = :d AND entered_by = 'pytest_mgr'
+            """),
             {"c": test_cinema, "d": test_date},
         )
 
+    created_report_id = None
     try:
         # 1. STAFF bị chặn
         with pytest.raises(PermissionError):
@@ -200,6 +205,7 @@ def test_save_duplicate_and_revision_history_in_postgres():
         assert res1["status"] == "SAVED"
         assert res1["revision_no"] == 1
         assert res1["normalized"]["bo_net"] == 57_306_000
+        created_report_id = res1["report_id"]
 
         # 3. Lưu trùng mà không confirm_overwrite -> DuplicateReportError
         with pytest.raises(DuplicateReportError):
@@ -249,8 +255,12 @@ def test_save_duplicate_and_revision_history_in_postgres():
         assert hist[0]["change_reason"] == "Đối soát cuối ca"
         assert hist[1]["change_action"] == "INSERT"
     finally:
-        with engine.begin() as conn:
-            conn.execute(
-                text("DELETE FROM cinema_dw.daily_manager_report WHERE cinema_key = :c AND report_date = :d"),
-                {"c": test_cinema, "d": test_date},
-            )
+        if created_report_id is not None:
+            with engine.begin() as conn:
+                conn.execute(
+                    text("""
+                        DELETE FROM cinema_dw.daily_manager_report
+                        WHERE report_id = CAST(:rid AS UUID) AND entered_by = 'pytest_mgr'
+                    """),
+                    {"rid": created_report_id},
+                )

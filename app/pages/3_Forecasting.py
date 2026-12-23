@@ -355,7 +355,7 @@ with st.expander("🔬 Thông tin kỹ thuật & kiểm định (dành cho nghi�
                         act_line = merged[["date", "actual_total"]].drop_duplicates().sort_values("date")
                         fig_cmp.add_trace(go.Scatter(
                             x=act_line["date"], y=act_line["actual_total"],
-                            name="Thực tế (ticket_qty_clean)", mode="lines+markers",
+                            name="Thực tế (vé ghi nhận chuẩn V1)", mode="lines+markers",
                             line=dict(color="#10B981", width=2.5),
                         ))
                         for m_name, m_grp in merged.groupby("model_name"):
