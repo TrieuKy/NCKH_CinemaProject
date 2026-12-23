@@ -140,7 +140,7 @@ def test_revenue_mismatch_under_and_over():
     assert under["business_status"] == "NEEDS_REVIEW"
     assert under["estimated_impact_vnd"] == 50_000.0
 
-    over = classify_ticket_transaction(
+    over_missing_surcharge = classify_ticket_transaction(
         is_anomaly=1,
         anomaly_type="revenue_mismatch",
         qty=2,
@@ -149,8 +149,38 @@ def test_revenue_mismatch_under_and_over():
         net_amount=300_000,
         room_capacity=120,
     )
-    assert over["business_status"] == "CONFIRMED_DATA_ERROR"
-    assert over["estimated_impact_vnd"] == 150_000.0
+    assert over_missing_surcharge["business_status"] == "NEEDS_REVIEW"
+    assert over_missing_surcharge["dss_tier"] == "RECONCILIATION"
+    assert over_missing_surcharge["status_label_vi"] == "Cần đối chiếu doanh thu"
+    assert over_missing_surcharge["estimated_impact_vnd"] == 150_000.0
+
+    over_with_surcharge = classify_ticket_transaction(
+        is_anomaly=1,
+        anomaly_type="revenue_mismatch",
+        qty=2,
+        list_price=75_000,
+        discount_amount=0,
+        net_amount=300_000,
+        room_capacity=120,
+        surcharge_amount=150_000,
+    )
+    assert over_with_surcharge["business_status"] == "DISCOUNT_MATH_MATCHED"
+    assert over_with_surcharge["dss_tier"] == "PROMO_INFO"
+    assert over_with_surcharge["estimated_impact_vnd"] == 0.0
+
+    over_verified_error = classify_ticket_transaction(
+        is_anomaly=1,
+        anomaly_type="revenue_mismatch",
+        qty=2,
+        list_price=75_000,
+        discount_amount=0,
+        net_amount=300_000,
+        room_capacity=120,
+        surcharge_verified_none=True,
+    )
+    assert over_verified_error["business_status"] == "CONFIRMED_DATA_ERROR"
+    assert over_verified_error["dss_tier"] == "PRIORITY_ACTION"
+    assert over_verified_error["estimated_impact_vnd"] == 150_000.0
 
 
 def test_group_ticket_purchase_vs_invalid_qty():
@@ -286,7 +316,11 @@ def test_reclassified_summary_preserves_original_research_data(isolated_db_engin
     assert s["raw_anomaly_showtimes"] == 2150
     assert s["raw_anomaly_txns"] == 3090
     assert s["needs_review_txns"] > 0
-    assert s["confirmed_error_txns"] > 0
+    assert s["reconciliation_txns"] > 0
+    assert s["promo_info_txns"] > 0
+    assert s["confirmed_error_txns"] == 0
+    assert s["priority_action_txns"] == 0
+    assert s["review_required_showtimes"] < s["raw_anomaly_showtimes"]
     assert not res_cn01["showtimes"].empty
 
     with isolated_db_engine.connect() as conn:

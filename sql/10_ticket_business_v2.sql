@@ -25,7 +25,6 @@ WHERE f.is_anomaly = 0
   AND t.list_price >= 0
   AND t.net_amount >= 0
   AND t.qty <= r.capacity
-  AND NOT (t.anomaly_type = 'revenue_mismatch' AND t.net_amount > (t.list_price * t.qty + 100))
   AND f.date_key = t.date_key
   AND f.time_key = t.time_key
   AND f.cinema_key = t.cinema_key
@@ -65,7 +64,6 @@ WITH ticket_classified AS (
             OR t.list_price < 0
             OR t.net_amount < 0
             OR t.qty > r.capacity
-            OR (t.anomaly_type = 'revenue_mismatch' AND t.net_amount > (t.list_price * t.qty + 100))
         ) AS is_confirmed_error,
         (
             (t.anomaly_type = 'price_zero' OR (t.net_amount = 0 AND t.list_price > 0))
@@ -83,7 +81,6 @@ WITH ticket_classified AS (
         ) AS is_group_review,
         (
             t.anomaly_type = 'revenue_mismatch'
-            AND t.net_amount <= (t.list_price * t.qty + 100)
             AND ABS(t.net_amount - (t.list_price * t.qty - t.discount_amount)) > 100
         ) AS is_rev_diff_review
     FROM cinema_dw.fact_ticket t
@@ -103,7 +100,7 @@ t AS (
         COALESCE(SUM(net_amount) FILTER (WHERE NOT is_confirmed_error), 0) AS net_ticket_revenue,
         COUNT(*) FILTER (WHERE is_confirmed_error) AS confirmed_error_ticket_txns,
         COUNT(*) FILTER (WHERE is_unverified_zero OR is_group_review OR is_rev_diff_review) AS needs_review_ticket_txns,
-        COUNT(*) FILTER (WHERE is_confirmed_error OR is_unverified_zero OR is_group_review OR is_rev_diff_review) AS ticket_review_txns
+        COUNT(*) FILTER (WHERE is_confirmed_error OR is_group_review OR is_rev_diff_review) AS ticket_review_txns
     FROM ticket_classified
     GROUP BY date_key, cinema_key
 ),

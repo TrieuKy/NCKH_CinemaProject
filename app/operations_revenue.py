@@ -150,48 +150,87 @@ def dss_page(engine,user,ck):
                 st.write(d['title']); st.caption(f"{d['source_model']} | {d['as_of_date']} | {d['severity']}")
                 st.write(d['recommendation']); st.write(d['explanation']); st.write(d['evidence'])
                 for note in d['limitations']: st.caption(note)
-    st.subheader('Suất chiếu cần kiểm tra dữ liệu bán vé')
+    st.subheader('Kiểm tra dữ liệu bán vé theo bằng chứng (3 nhóm)')
     audit_res = load_reclassified_ticket_summary(ReadOnlyEngine(engine), cinema_key=ck)
     if audit_res.get('status') != 'OK':
         st.info('Chưa có dữ liệu giao dịch vé để đối chiếu.')
         return
     s = audit_res['summary']
-    review_showtimes = int(s.get('review_required_showtimes', 0))
-    review_txns = int(s.get('needs_review_txns', 0)) + int(s.get('confirmed_error_txns', 0))
     total_txns = int(s.get('total_txns', 0))
-    st.markdown(f"**Phát hiện:** Có **{review_showtimes:,}** suất chiếu cần đối chiếu giao dịch trong kỳ.")
+    total_showtimes = int(s.get('total_showtimes', 0))
+    priority_txns = int(s.get('priority_action_txns', 0))
+    reconcil_txns = int(s.get('reconciliation_txns', 0))
+    promo_txns = int(s.get('promo_info_txns', 0))
+    valid_promo_txns = int(s.get('valid_promotion_txns', 0))
+    review_showtimes = int(s.get('review_required_showtimes', 0))
+    confirmed_showtimes = int(s.get('confirmed_error_showtimes', 0))
+    reconcil_showtimes = int(s.get('reconciliation_showtimes', 0))
+    action_txns = priority_txns + reconcil_txns
+    action_txn_rate = (action_txns / total_txns * 100.0) if total_txns else 0.0
+    review_showtime_rate = (review_showtimes / total_showtimes * 100.0) if total_showtimes else 0.0
+    promo_txn_rate = (promo_txns / total_txns * 100.0) if total_txns else 0.0
+
+    c1, c2, c3 = st.columns(3)
+    with c1:
+        with st.container(border=True):
+            st.markdown('**1. Cần xử lý ưu tiên**')
+            st.metric('Giao dịch lỗi có bằng chứng', f'{priority_txns:,} / {total_txns:,}', f'{(priority_txns / total_txns * 100.0) if total_txns else 0.0:.2f}%')
+            st.caption(f'Suất chiếu liên quan: {confirmed_showtimes:,} / {total_showtimes:,}. Chỉ gồm sai dữ liệu cấu trúc hoặc lỗi đã đối soát và xác nhận.')
+    with c2:
+        with st.container(border=True):
+            st.markdown('**2. Cần đối chiếu**')
+            st.metric('Giao dịch cần kiểm tra', f'{reconcil_txns:,} / {total_txns:,}', f'{(reconcil_txns / total_txns * 100.0) if total_txns else 0.0:.2f}%')
+            st.caption(
+                f'Suất chiếu liên quan: {reconcil_showtimes:,} / {total_showtimes:,}. '
+                f'Gồm {int(s.get("revenue_diff_txns", 0)):,} chênh lệch doanh thu '
+                f'(trong đó {int(s.get("revenue_over_list_txns", 0)):,} thực thu vượt giá niêm yết thiếu thông tin phụ phí) '
+                f'và {int(s.get("group_qty_txns", 0)):,} giao dịch số lượng lớn.'
+            )
+    with c3:
+        with st.container(border=True):
+            st.markdown('**3. Thông tin khuyến mãi**')
+            st.metric('Vé 0đ / ưu đãi chưa đủ chứng từ', f'{promo_txns:,} / {total_txns:,}', f'{promo_txn_rate:.2f}%')
+            st.caption(
+                f'Đã xác minh nguồn: {valid_promo_txns:,}. '
+                f'Khớp giảm 100%: {int(s.get("discount_math_matched_txns", 0)):,}; '
+                f'vé 0đ thiếu mã/điểm: {int(s.get("unverified_zero_price_txns", 0)):,}. Không mặc định là lỗi.'
+            )
+
     st.markdown(
-        f"**Chi tiết:**\n"
-        f"- Giao dịch chưa xác định chương trình khuyến mãi: **{int(s.get('unverified_zero_price_txns', 0)):,}**\n"
-        f"- Giao dịch có chênh lệch doanh thu: **{int(s.get('revenue_diff_txns', 0)):,}**\n"
-        f"- Giao dịch có số lượng cần xác minh (khả năng vé đoàn): **{int(s.get('group_qty_txns', 0)):,}**"
+        f"**Tỷ lệ giao dịch cần đối chiếu/xử lý:** **{action_txn_rate:.2f}%** ({action_txns:,}/{total_txns:,} giao dịch) "
+        f"| **Tỷ lệ suất chiếu liên quan:** **{review_showtime_rate:.2f}%** ({review_showtimes:,}/{total_showtimes:,} suất)."
     )
-    st.markdown(f"**Ảnh hưởng:** **{review_txns:,}/{total_txns:,}** giao dịch cần kiểm tra.")
-    st.markdown(
-        "**Việc nên làm:**\n"
-        "- Kiểm tra thông tin đổi điểm thành viên.\n"
-        "- Đối chiếu voucher hoặc mã ưu đãi.\n"
-        "- Kiểm tra giao dịch vé đoàn.\n"
-        "- Đối chiếu số tiền trên POS.\n"
-        "- Xác minh dữ liệu sai lệch nếu có."
-    )
+
     if not audit_res['showtimes'].empty:
-        disp = audit_res['showtimes'].rename(columns={
-            'cinema_name': 'Rạp', 'full_date': 'Ngày', 'movie_title': 'Phim',
-            'time_of_day': 'Giờ chiếu', 'room_name': 'Phòng',
-            'needs_review_txns': 'Cần xác minh', 'confirmed_error_txns': 'Sai lệch xác nhận',
-            'estimated_impact_vnd': 'Giá trị đối chiếu (đ)', 'severity_level': 'Mức độ',
-        })
-        cols_show = [c for c in ['Rạp', 'Ngày', 'Phim', 'Giờ chiếu', 'Phòng', 'Cần xác minh', 'Sai lệch xác nhận', 'Giá trị đối chiếu (đ)', 'Mức độ'] if c in disp.columns]
-        st.dataframe(disp[cols_show].head(20), hide_index=True, use_container_width=True)
+        with st.expander('Mở chi tiết suất chiếu cần xử lý / đối chiếu (tối đa 20 suất ưu tiên)', expanded=False):
+            disp = audit_res['showtimes'].rename(columns={
+                'cinema_name': 'Rạp', 'full_date': 'Ngày', 'movie_title': 'Phim',
+                'time_of_day': 'Giờ chiếu', 'room_name': 'Phòng',
+                'reconciliation_txns': 'Cần đối chiếu', 'confirmed_error_txns': 'Lỗi xác nhận',
+                'estimated_impact_vnd': 'Giá trị đối chiếu (đ)', 'severity_level': 'Mức độ',
+            })
+            cols_show = [c for c in ['Rạp', 'Ngày', 'Phim', 'Giờ chiếu', 'Phòng', 'Cần đối chiếu', 'Lỗi xác nhận', 'Giá trị đối chiếu (đ)', 'Mức độ'] if c in disp.columns]
+            st.dataframe(disp[cols_show].head(20), hide_index=True, use_container_width=True)
+
+    with st.expander('Thông tin khuyến mãi & vé 0đ cần bổ sung chứng từ (không mặc định lỗi)', expanded=False):
+        st.markdown(
+            f"- Giao dịch vé 0đ chưa có mã voucher/đổi điểm trong nguồn dữ liệu: **{int(s.get('unverified_zero_price_txns', 0)):,}**\n"
+            f"- Giao dịch khớp phép tính giảm giá (chưa có mã chương trình): **{int(s.get('discount_math_matched_txns', 0)):,}**\n"
+            f"- Giao dịch khuyến mãi đã xác minh nguồn: **{valid_promo_txns:,}**\n"
+            "- Việc nên làm: bổ sung đối chiếu voucher/đổi điểm thành viên ở kỳ vận hành tiếp theo; không coi vé 0đ là sự cố nếu không có bằng chứng vô hiệu."
+        )
+
     with st.expander('Thông tin kiểm định (dành cho nghiên cứu)', expanded=False):
         st.json({
             'total_txns': total_txns,
             'no_anomaly_detected_txns': int(s.get('no_anomaly_detected_txns', 0)),
             'discount_math_matched_txns': int(s.get('discount_math_matched_txns', 0)),
-            'valid_promotion_txns': int(s.get('valid_promotion_txns', 0)),
+            'valid_promotion_txns': valid_promo_txns,
             'needs_review_txns': int(s.get('needs_review_txns', 0)),
             'confirmed_error_txns': int(s.get('confirmed_error_txns', 0)),
+            'priority_action_txns': priority_txns,
+            'reconciliation_txns': reconcil_txns,
+            'promo_info_txns': promo_txns,
             'raw_anomaly_txns': int(s.get('raw_anomaly_txns', 0)),
             'raw_anomaly_showtimes': int(s.get('raw_anomaly_showtimes', 0)),
             'review_required_showtimes': review_showtimes,

@@ -78,9 +78,11 @@ def test_v2_kpi_view_semantics_and_no_double_counting():
     assert int(row["recorded_tickets"]) == int(raw["total_qty"])
     assert int(row["paid_tickets"]) + int(row["zero_price_tickets"]) == int(row["recorded_tickets"])
     assert int(row["zero_price_tickets"]) == int(raw["zero_qty"]) > 0
-    # Không cộng doanh thu danh nghĩa của vé 0đ và loại sai lệch xác nhận (> list_price)
-    assert float(row["net_ticket_revenue"]) < float(raw["raw_net_rev"])
-    assert int(row["confirmed_error_txns"]) > 0
+    # Không cộng doanh thu danh nghĩa của vé 0đ; giao dịch thực thu vượt giá niêm yết khi thiếu phụ phí
+    # được giữ ở trạng thái Cần đối chiếu doanh thu (không loại khỏi eligible_tickets khi chưa xác minh lỗi)
+    assert float(row["net_ticket_revenue"]) == float(raw["raw_net_rev"])
+    assert int(row["eligible_tickets"]) == int(row["recorded_tickets"])
+    assert int(row["confirmed_error_txns"]) == 0
     assert int(row["fnb_invoices"]) > 241_015  # bao gồm cả F&B gắn với vé 0đ / vé đoàn
 
 
@@ -133,3 +135,32 @@ def test_v1_scientific_tables_and_views_untouched(isolated_db_engine):
     assert int(v1_kpi[0]) == 805_664
     assert int(rfm_cnt) > 0
     assert int(fc_cnt) > 0
+
+
+def test_dss_tiering_and_kpi_audit_consistency():
+    from core.ticket_audit import load_reclassified_ticket_summary
+    v2_engine = _v2_engine()
+    try:
+        assert_isolated_test_db(v2_engine)
+        audit = load_reclassified_ticket_summary(v2_engine)
+        assert audit["status"] == "OK"
+        s = audit["summary"]
+        assert s["priority_action_txns"] == s["confirmed_error_txns"] == 0
+        assert s["reconciliation_txns"] == s["revenue_diff_txns"] + s["group_qty_txns"]
+        assert s["promo_info_txns"] == s["unverified_zero_price_txns"] + s["discount_math_matched_txns"]
+        # Vé 0đ chưa có chứng từ không tạo cảnh báo cấp suất chiếu trong review_required_showtimes
+        assert s["review_required_showtimes"] <= s["reconciliation_showtimes"] + s["confirmed_error_showtimes"]
+        assert s["review_required_showtimes"] < s["raw_anomaly_showtimes"]
+
+        with v2_engine.connect() as conn:
+            kpi_v2 = conn.execute(text("""
+                SELECT
+                    SUM(confirmed_error_ticket_txns) AS conf_err,
+                    SUM(ticket_anomaly_transactions) AS rev_txns,
+                    SUM(eligible_tickets) AS eligible_tickets
+                FROM cinema_dw.vw_ops_daily_kpi_v2
+            """)).mappings().first()
+        assert int(kpi_v2["conf_err"]) == s["confirmed_error_txns"]
+        assert int(kpi_v2["rev_txns"]) == s["priority_action_txns"] + s["reconciliation_txns"]
+    finally:
+        v2_engine.dispose()

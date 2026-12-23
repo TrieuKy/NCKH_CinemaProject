@@ -1,13 +1,14 @@
-# TASK H — BÁO CÁO NGHIỆM THU CHUẨN HÓA NGHIỆP VỤ VÉ, KHUYẾN MÃI VÀ KPI
+# TASK H / H.1 — BÁO CÁO NGHIỆM THU CHUẨN HÓA NGHIỆP VỤ VÉ, KHUYẾN MÃI VÀ KPI
 
-**Trạng thái cuối:** `PASS WITH LIMITATIONS` (Toàn bộ kiểm thử đơn vị/tích hợp Task H và kiểm toán SQL/Python trên `cinema_dw_migration_test` đạt; ảnh chụp trình duyệt trực tiếp bị chặn do Chrome remote debugging `DevToolsActivePort` chưa được bật trên máy).
+**Trạng thái cuối:** `PASS` (Toàn bộ full regression pytest đạt không còn FAIL; logic kiểm toán vé đã tách rõ lỗi cấu trúc có bằng chứng với trường hợp thiếu thông tin phụ phí/khuyến mãi; đã bổ sung ảnh chụp màn hình 1440px và 1024px trên ứng dụng hợp nhất chạy với `cinema_dw_migration_test`).
 
 ---
 
 ## 1. Git HEAD trước và sau sửa
 
-- **Git HEAD trước sửa:** `63a56c04229f7d8afa56dd32855efdd5b71cd8e8` (nhánh `feature/operations-hub`)
-- **Git HEAD sau sửa:** *(cập nhật sau khi commit)*
+- **Git HEAD trước sửa (Task H):** `63a56c04229f7d8afa56dd32855efdd5b71cd8e8` (nhánh `feature/operations-hub`)
+- **Git HEAD Task H:** `0fa162919818db87cb430b24fde6469a06b1b941`
+- **Git HEAD sau sửa (Task H.1):** `0fa162919818db87cb430b24fde6469a06b1b941` + commit Task H.1 trên `feature/operations-hub` (cập nhật ngay khi commit)
 
 ---
 
@@ -40,7 +41,7 @@
 | **Số vé ghi nhận** | `recorded_tickets` | Tổng `SUM(qty)` của mọi giao dịch phát hành có `qty > 0` (bao gồm cả vé có thanh toán và vé 0đ). Không đồng nhất với lượt khách thực tế qua cổng soát vé (`Admit Actual`). |
 | **Vé có thanh toán** | `paid_tickets` | Tổng `SUM(qty)` với `qty > 0` và `net_amount > 0`. |
 | **Vé 0đ (khuyến mãi / ưu đãi)** | `zero_price_tickets` | Tổng `SUM(qty)` với `qty > 0` và `net_amount = 0`. |
-| **Số vé ghi nhận hợp lệ** | `eligible_tickets` | Tổng `SUM(qty)` loại trừ các giao dịch `CONFIRMED_DATA_ERROR` (`qty <= 0`, giá/tiền âm, `qty > capacity`, hoặc thực thu vượt giá niêm yết không có phụ phí). |
+| | `Số vé ghi nhận hợp lệ` | `eligible_tickets` | Tổng `SUM(qty)` loại trừ các giao dịch `CONFIRMED_DATA_ERROR` (`qty <= 0`, giá/tiền âm, `qty > capacity`, hoặc lỗi đã đối soát và xác nhận). Giao dịch thực thu vượt giá niêm yết khi thiếu thông tin phụ phí được giữ ở trạng thái `Cần đối chiếu doanh thu` (`RECONCILIATION`) thay vì kết luận lỗi. |
 | **Doanh thu vé thuần** | `net_ticket_revenue` | Tổng `SUM(net_amount)` thực thu của các giao dịch hợp lệ; không cộng doanh thu danh nghĩa của vé 0đ. |
 | **Doanh thu bắp nước** | `fnb_revenue_net` | Tổng `SUM(line_amount)` của các dòng F&B không lỗi (`f.is_anomaly = 0, f.qty > 0`) khớp ngữ cảnh với giao dịch vé hợp lệ (bao gồm vé 0đ và vé đoàn hợp lệ). |
 | **Giá vé bình quân (ATP)** | `atp` | `net_ticket_revenue / eligible_tickets` |
@@ -66,26 +67,26 @@
 |---|---:|---:|---|
 | **Tổng giao dịch vé ghi nhận** | 458.804 | 458.804 | Không đổi (toàn bộ `fact_ticket`). |
 | **Số vé ghi nhận (`recorded_tickets`)** | 805.664 (`admits_proxy`, chỉ `is_anomaly=0`) | 852.878 (`847.307` có thanh toán + `5.571` vé 0đ) | +47.214 vé: gồm 5.571 vé 0đ, 36.238 vé đoàn (`qty_spike` trong sức chứa), 5.405 vé thuộc `revenue_mismatch`. |
-| **Số vé ghi nhận hợp lệ (`eligible_tickets`)** | 805.664 | 850.185 | +44.521 vé so với cũ (852.878 trừ 2.693 vé thuộc 1.525 giao dịch `CONFIRMED_DATA_ERROR` có `net_amount > list_price * qty + 100`). |
-| **Doanh thu vé thuần** | 82.579.977.000 đ | 86.599.862.650 đ | +4.019.885.650 đ: cộng lại 3.735.870.650 đ vé đoàn hợp lệ (`qty_spike`) + 284.015.000 đ từ 1.495 giao dịch `revenue_mismatch` không vượt giá niêm yết (971 khớp công thức + 524 cần đối chiếu); loại trừ 546.706.000 đ của 1.525 giao dịch thu vượt giá niêm yết (`CONFIRMED_DATA_ERROR`); vé 0đ đóng góp 0 đ. |
-| **Hóa đơn bắp nước liên kết hợp lệ** | 241.015 | 243.473 | +2.458 hóa đơn bắp nước gắn với vé 0đ và vé `revenue_mismatch` hợp lệ trước đây bị lọc bởi `t.is_anomaly = 0`. |
-| **Doanh thu bắp nước** | 28.964.511.000 đ | 29.260.020.000 đ | +295.509.000 đ từ 2.458 hóa đơn F&B hợp lệ nêu trên. |
+| **Số vé ghi nhận hợp lệ (`eligible_tickets`)** | 805.664 | 852.878 | +47.214 vé so với cũ (không loại trừ 1.525 giao dịch thực thu vượt giá niêm yết khi thiếu thông tin phụ phí vì chưa đủ bằng chứng lỗi; chuyển sang `Cần đối chiếu doanh thu`). |
+| **Doanh thu vé thuần** | 82.579.977.000 đ | 87.146.568.650 đ | +4.566.591.650 đ: cộng lại 3.735.870.650 đ vé đoàn hợp lệ (`qty_spike`) + 284.015.000 đ từ 1.495 giao dịch `revenue_mismatch` không vượt giá niêm yết + 546.706.000 đ từ 1.525 giao dịch thực thu vượt giá niêm yết ở trạng thái `Cần đối chiếu doanh thu`; vé 0đ đóng góp 0 đ. |
+| **Hóa đơn bắp nước liên kết hợp lệ** | 241.015 | 244.297 | +3.282 hóa đơn bắp nước gắn với vé 0đ, vé đoàn và giao dịch đang đối chiếu hợp lệ trước đây bị lọc bởi `t.is_anomaly = 0`. |
+| **Doanh thu bắp nước** | 28.964.511.000 đ | 29.357.685.000 đ | +393.174.000 đ từ 3.282 hóa đơn F&B hợp lệ nêu trên. |
 
 ---
 
-## 6. Các trường hợp chưa đủ bằng chứng khuyến mãi (Audit `fact_ticket`)
+## 6. Phân loại giao dịch & phân tầng cảnh báo DSS (`fact_ticket`)
 
-Kết quả từ `load_reclassified_ticket_summary()` trên toàn bộ 458.804 giao dịch (`cinema_dw_migration_test`):
+Kết quả từ `load_reclassified_ticket_summary()` trên toàn bộ 458.804 giao dịch (`cinema_dw_migration_test` / `cinema_dw_test`):
 
 - `NO_ANOMALY_DETECTED`: **451.932** giao dịch
-- `DISCOUNT_MATH_MATCHED`: **971** giao dịch (khớp công thức sau giảm giá nhưng chưa có mã chương trình xác minh)
-- `VALID_PROMOTION`: **0** giao dịch (do bảng `dim_pricing` / `fact_ticket` tổng hợp trong dữ liệu nghiên cứu chưa lưu trường `voucher_code` / `loyalty_points_used` hoặc gói `discount_rate = 1.0` có `discount_name`)
-- `NEEDS_REVIEW`: **4.376** giao dịch:
-  - **3.149** giao dịch vé 0đ chưa có chứng từ voucher/đổi điểm (`price_zero`)
-  - **703** giao dịch số lượng lớn trong sức chứa có thể là vé đoàn (`qty_spike`)
-  - **524** giao dịch chênh lệch doanh thu chưa vượt giá niêm yết (`revenue_mismatch`)
-- `CONFIRMED_DATA_ERROR`: **1.525** giao dịch (thực thu vượt `list_price * qty + 100` khi không có ghi nhận phụ phí)
-- **Suất chiếu cần đối chiếu:** **4.459 / 11.379** suất (giảm từ 4.972 suất theo cờ `raw_anomaly_showtimes`).
+- **Nhóm 1 — Cần xử lý ưu tiên (`PRIORITY_ACTION` / `CONFIRMED_DATA_ERROR`):** **0** giao dịch (0/11.379 suất chiếu) — chỉ gồm sai dữ liệu cấu trúc (`qty <= 0`, giá/tiền âm, `qty > capacity`) hoặc lỗi đã đối soát và xác nhận.
+- **Nhóm 2 — Cần đối chiếu (`RECONCILIATION`):** **2.752** giao dịch (**0,60%** tổng giao dịch; **2.409 / 11.379** suất chiếu):
+  - **2.049** giao dịch chênh lệch doanh thu (`revenue_mismatch`), gồm **1.525** giao dịch thực thu vượt giá niêm yết khi thiếu thông tin phụ phí (`Cần đối chiếu doanh thu`) và **524** giao dịch chênh lệch khác.
+  - **703** giao dịch số lượng lớn trong sức chứa có thể là vé đoàn (`qty_spike`).
+- **Nhóm 3 — Thông tin khuyến mãi (`PROMO_INFO`):** **4.120** giao dịch (**0,90%** tổng giao dịch):
+  - **3.149** giao dịch vé 0đ chưa có chứng từ voucher/đổi điểm (`price_zero`) — tách khỏi cảnh báo lỗi nghiêm trọng và không tự tạo cảnh báo suất chiếu.
+  - **971** giao dịch khớp công thức sau giảm giá nhưng chưa có mã chương trình (`DISCOUNT_MATH_MATCHED`).
+  - `VALID_PROMOTION`: **0** giao dịch (do dữ liệu nghiên cứu chưa lưu trường `voucher_code` / `loyalty_points_used`).
 
 ---
 
@@ -98,17 +99,25 @@ Kết quả từ `load_reclassified_ticket_summary()` trên toàn bộ 458.804 g
 
 ---
 
-## 8. Ảnh giao diện
+## 8. Ảnh giao diện (Task H.1)
 
-- Máy chủ hợp nhất `python scripts/run_cinema.py` đã khởi động thành công tại `http://127.0.0.1:8501`.
-- **Giới hạn nghiệm thu trình duyệt:** Công cụ trình duyệt tự động không kết nối được Chrome do thiếu `DevToolsActivePort` (`chrome://inspect/#remote-debugging` chưa bật trên môi trường Windows hiện tại), nên chưa chụp được ảnh 1440px và 1024px trực tiếp.
+- Máy chủ hợp nhất `python scripts/run_cinema.py` đã khởi động thành công tại `http://127.0.0.1:8501` trên database cô lập `cinema_dw_migration_test`.
+- Đã đăng nhập qua form xác thực thật bằng tài khoản tạm trên `cinema_dw_migration_test` (đã xóa ngay sau khi chụp) bằng Chrome độc lập với profile tạm thời và cổng debugging localhost `127.0.0.1:9222`.
+- Đã chụp đầy đủ 12 ảnh ở độ phân giải **1440px** và **1024px** trong `docs/screenshots/task_h1/`:
+  - `01_home_1440.png`, `01_home_1024.png` (Trang chủ)
+  - `02_revenue_v2_1440.png`, `02_revenue_v2_1024.png` (Revenue V2)
+  - `03_operations_hub_1440.png`, `03_operations_hub_1024.png` (Operations Hub)
+  - `04_dss_v2_1440.png`, `04_dss_v2_1024.png` (DSS V2 — 3 nhóm cảnh báo)
+  - `05_what_if_v2_1440.png`, `05_what_if_v2_1024.png` (What-If V2)
+  - `06_daily_report_1440.png`, `06_daily_report_1024.png` (Báo cáo cuối ngày)
 
 ---
 
-## 9. Kết quả full pytest
+## 9. Kết quả full pytest (Task H.1)
 
-- Bộ test Task H & vận hành (`tests/test_ticket_audit.py`, `tests/test_task_h_business_semantics.py`, `tests/test_operations.py`, `tests/test_recommendations.py`): **25 passed in 96.76s**.
-- Full regression (`python -m pytest -q`): **535 passed, 1 failed, 0 skipped, 1653 warnings in 269.89s** (`tests/test_task_g_ui.py::test_home_page_has_no_json_or_dev_filter` fail sẵn từ commit gốc `63a56c0` do thiếu `CINEMA_UNIFIED_RESEARCH=1`).
+- Bộ test Task H / H.1 (`tests/test_ticket_audit.py`, `tests/test_task_h_business_semantics.py`): **16 passed**.
+- Bộ test AppTest & xác thực hợp nhất (`tests/test_task_g_ui.py`): **5 passed**.
+- Full regression (`.\.venv\Scripts\python.exe -m pytest -q`): **538 passed, 0 failed, 0 skipped, 1653 warnings in 258.03s (0:04:18)**.
 
 ---
 
@@ -120,5 +129,5 @@ Kết quả từ `load_reclassified_ticket_summary()` trên toàn bộ 458.804 g
 
 ## 11. Các vấn đề còn tồn tại
 
-1. `tests/test_task_g_ui.py::test_home_page_has_no_json_or_dev_filter` (từ commit trước Task H) fail khi chạy `pytest` độc lập vì `app/main.py` yêu cầu khởi động qua `scripts/run_cinema.py` với `CINEMA_UNIFIED_RESEARCH=1`.
-2. Cần bật Chrome remote debugging và đăng nhập tài khoản nghiên cứu để bổ sung ảnh chụp 1440px / 1024px nếu yêu cầu nghiệm thu hình ảnh trực tiếp.
+- Không còn test FAIL trong full regression (538/538 passed).
+- Giới hạn dữ liệu nghiên cứu (Mục 10) vẫn giữ nguyên trung thực: chưa có bảng/cột `voucher_code`, `loyalty_points_used`, `surcharge_amount`, `ticket_status` hay `admit_actual` theo từng suất chiếu trong dữ liệu mô phỏng lịch sử, nên các trường hợp thiếu chứng từ được phân tầng ở nhóm **Thông tin khuyến mãi** (`PROMO_INFO`) hoặc **Cần đối chiếu** (`RECONCILIATION`) thay vì khẳng định lỗi.
