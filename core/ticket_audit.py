@@ -1,23 +1,16 @@
 """
 core/ticket_audit.py
 --------------------
-Tầng phân loại giao dịch vé dựa trên bằng chứng (Evidence-based Ticket Audit Layer, Task H).
+Tầng phân loại giao dịch vé dựa trên đặc trưng quan sát được (Evidence-based Ticket Audit Layer, Task H.2).
 
 Nguyên tắc khoa học & bảo toàn dữ liệu:
 - KHÔNG sửa đổi hay xóa bản ghi gốc trong `cinema_dw.fact_ticket`, cờ `is_anomaly`, `anomaly_type`,
   hoặc kết quả nghiên cứu lịch sử trong `cinema_dw.vw_anomaly_showtime`.
-- Phân tách rõ 6 trạng thái nghiệp vụ:
-  - `NO_ANOMALY_DETECTED`: Không phát hiện sai lệch theo bộ quy tắc kiểm tra hiện hành
-    (chưa chắc đã được đối soát thủ công).
-  - `DISCOUNT_MATH_MATCHED`: Tiền thực thu khớp phép tính sau giảm giá, nhưng chưa đủ chứng từ
-    xác minh nguồn chương trình/voucher.
-  - `VALID_PROMOTION`: Khuyến mãi đã xác minh (có voucher, đổi điểm, vé tặng hoặc mã ưu đãi
-    được đối chiếu).
-  - `NEEDS_REVIEW`: Cần xác minh (vé 0đ chưa có chứng từ, chênh lệch doanh thu chưa rõ nguyên nhân,
-    hoặc giao dịch số lượng lớn có khả năng là vé đoàn).
-  - `CONFIRMED_DATA_ERROR`: Sai lệch dữ liệu được xác nhận bằng bằng chứng rõ ràng (tiền âm,
-    số lượng <= 0, vượt sức chứa phòng, hoặc thực thu vượt giá niêm yết không có phụ phí).
-  - `CANCELLED_OR_REFUNDED`: Vé bị hủy / hoàn theo trạng thái nguồn.
+- Phân loại hoàn toàn dựa trên các đặc trưng quan sát được (`qty`, `capacity`, `list_price`,
+  `discount_amount`, `net_amount`, `pricing`), KHÔNG phụ thuộc nhãn tổng hợp `is_anomaly` / `anomaly_type`.
+- Ngưỡng vé đoàn quan sát được: `GROUP_QTY_THRESHOLD = 10` (`10 <= qty <= room_capacity`).
+- Chỉ giữ `is_anomaly` / `anomaly_type` trong hàm đánh giá riêng `evaluate_rules_vs_synthetic_labels`
+  để đo Precision / Recall giữa quy tắc quan sát và nhãn tổng hợp.
 """
 
 from __future__ import annotations
@@ -26,6 +19,9 @@ from typing import Any, Dict, Optional
 import pandas as pd
 from sqlalchemy import text
 from sqlalchemy.engine import Engine
+
+GROUP_QTY_THRESHOLD = 10
+REVENUE_DIFF_TOLERANCE_VND = 100.0
 
 BUSINESS_STATUSES = (
     "NO_ANOMALY_DETECTED",
@@ -50,8 +46,6 @@ _CANCELLED_STATUSES = frozenset({"cancelled", "canceled", "refunded", "void", "h
 
 def classify_ticket_transaction(
     *,
-    is_anomaly: int | bool,
-    anomaly_type: Optional[str],
     qty: int,
     list_price: float,
     discount_amount: float,
@@ -70,9 +64,10 @@ def classify_ticket_transaction(
     is_audited_error: bool = False,
 ) -> Dict[str, Any]:
     """
-    Phân loại một giao dịch vé theo bằng chứng định lượng, không suy diễn lỗi từ ngưỡng thống kê đơn thuần.
-    Phân tách rõ: sai dữ liệu cấu trúc, sai lệch phép tính (cần đối chiếu doanh thu),
-    cờ cảnh báo thống kê, thông tin khuyến mãi thiếu chứng từ, và lỗi đã đối soát và xác nhận.
+    Phân loại một giao dịch vé chỉ dựa trên đặc trưng quan sát được (`qty`, `room_capacity`,
+    `list_price`, `discount_amount`, `net_amount`, thông tin `pricing`/chứng từ), không dùng
+    `is_anomaly` hay `anomaly_type`.
+
     Trả về dict gồm `business_status`, `dss_tier`, `audit_category`, `status_label_vi`,
     `reason_vi`, `estimated_impact_vnd`.
     """
@@ -93,10 +88,8 @@ def classify_ticket_transaction(
     net = float(net_amount or 0.0)
     expected_net = lp * qty_i - disc
     diff = abs(net - expected_net)
-    anom_flag = bool(int(is_anomaly or 0))
-    anom_t = (anomaly_type or "").strip().lower()
 
-    # 1. Sai dữ liệu về mặt cấu trúc (có bằng chứng rõ ràng về miền giá trị hoặc vượt sức chứa phòng)
+    # 1. Sai dữ liệu về mặt cấu trúc (miền giá trị hoặc vượt sức chứa phòng)
     if qty_i <= 0 or lp < 0 or net < 0:
         return {
             "business_status": "CONFIRMED_DATA_ERROR",
@@ -116,17 +109,6 @@ def classify_ticket_transaction(
             "estimated_impact_vnd": max(0.0, lp * qty_i),
         }
 
-    # 2. Giao dịch không bị gắn cờ bất thường gốc
-    if not anom_flag and not anom_t:
-        return {
-            "business_status": "NO_ANOMALY_DETECTED",
-            "dss_tier": "NORMAL",
-            "audit_category": "NO_ANOMALY_DETECTED",
-            "status_label_vi": STATUS_LABELS_VI["NO_ANOMALY_DETECTED"],
-            "reason_vi": "Không phát hiện sai lệch theo quy tắc kiểm tra hiện hành (chưa xác nhận đối soát thủ công).",
-            "estimated_impact_vnd": 0.0,
-        }
-
     has_program_source = (
         bool(has_verified_promo_evidence)
         or bool(is_loyalty_redemption)
@@ -136,17 +118,21 @@ def classify_ticket_transaction(
         or (
             discount_rate is not None
             and float(discount_rate) >= 0.9999
-            and disc >= lp * qty_i - 100
+            and disc >= lp * qty_i - REVENUE_DIFF_TOLERANCE_VND
             and bool((discount_name or "").strip())
         )
     )
     full_discount_math = (
-        (disc >= lp * qty_i - 100 and lp * qty_i > 0)
-        or (discount_rate is not None and float(discount_rate) >= 0.9999 and disc >= lp * qty_i - 100)
+        (disc >= lp * qty_i - REVENUE_DIFF_TOLERANCE_VND and lp * qty_i > 0)
+        or (
+            discount_rate is not None
+            and float(discount_rate) >= 0.9999
+            and disc >= lp * qty_i - REVENUE_DIFF_TOLERANCE_VND
+        )
     )
 
-    # 3. Vé giá 0đ (price_zero) — tách khỏi cảnh báo lỗi nghiêm trọng
-    if anom_t == "price_zero" or (net == 0 and lp > 0):
+    # 2. Vé giá 0đ (net_amount = 0 và list_price > 0)
+    if net == 0 and lp > 0:
         if has_program_source:
             return {
                 "business_status": "VALID_PROMOTION",
@@ -174,11 +160,11 @@ def classify_ticket_transaction(
             "estimated_impact_vnd": max(0.0, expected_net),
         }
 
-    # 4. Chênh lệch doanh thu (revenue_mismatch)
-    if anom_t == "revenue_mismatch":
+    # 3. Lệch doanh thu (ABS(net - (list * qty - discount)) > 100)
+    if diff > REVENUE_DIFF_TOLERANCE_VND:
         surcharge = float(surcharge_amount or 0.0)
         diff_with_surcharge = abs(net - (expected_net + surcharge))
-        if diff <= 100.0 or (surcharge_amount is not None and diff_with_surcharge <= 100.0):
+        if surcharge_amount is not None and diff_with_surcharge <= REVENUE_DIFF_TOLERANCE_VND:
             if has_program_source:
                 return {
                     "business_status": "VALID_PROMOTION",
@@ -193,10 +179,10 @@ def classify_ticket_transaction(
                 "dss_tier": "PROMO_INFO",
                 "audit_category": "PROMO_INFO_MISSING",
                 "status_label_vi": STATUS_LABELS_VI["DISCOUNT_MATH_MATCHED"],
-                "reason_vi": "Doanh thu thực thu khớp phép tính sau giảm giá (chưa đối chiếu mã chương trình).",
+                "reason_vi": "Doanh thu thực thu khớp phép tính sau giảm giá/phụ phí (chưa đối chiếu mã chương trình).",
                 "estimated_impact_vnd": 0.0,
             }
-        if net > lp * qty_i + 100.0:
+        if net > lp * qty_i + REVENUE_DIFF_TOLERANCE_VND:
             if is_audited_error or surcharge_verified_none:
                 return {
                     "business_status": "CONFIRMED_DATA_ERROR",
@@ -226,35 +212,47 @@ def classify_ticket_transaction(
             "estimated_impact_vnd": abs(expected_net - net),
         }
 
-    # 5. Số lượng vé cao bất thường (qty_spike) — cờ cảnh báo thống kê, không suy diễn lỗi
-    if anom_t == "qty_spike":
-        if diff <= 100.0:
-            return {
-                "business_status": "NEEDS_REVIEW",
-                "dss_tier": "RECONCILIATION",
-                "audit_category": "STATISTICAL_FLAG",
-                "status_label_vi": "Cần đối chiếu (cờ thống kê)",
-                "reason_vi": "Giao dịch số lượng lớn khớp đơn giá, có khả năng là đặt vé đoàn — cần xác minh.",
-                "estimated_impact_vnd": max(0.0, net),
-            }
+    # 4. Nhóm vé đoàn (qty >= GROUP_QTY_THRESHOLD và <= sức chứa phòng)
+    in_capacity = room_capacity is None or room_capacity <= 0 or qty_i <= int(room_capacity)
+    if qty_i >= GROUP_QTY_THRESHOLD and in_capacity:
         return {
             "business_status": "NEEDS_REVIEW",
             "dss_tier": "RECONCILIATION",
-            "audit_category": "CALCULATION_MISMATCH",
-            "status_label_vi": "Cần đối chiếu doanh thu",
-            "reason_vi": "Giao dịch số lượng lớn kèm chênh lệch doanh thu — cần kiểm tra POS.",
-            "estimated_impact_vnd": abs(expected_net - net),
+            "audit_category": "STATISTICAL_FLAG",
+            "status_label_vi": "Cần đối chiếu (vé đoàn)",
+            "reason_vi": (
+                f"Giao dịch số lượng lớn (>= {GROUP_QTY_THRESHOLD} vé, trong sức chứa phòng) "
+                "khớp đơn giá, có khả năng là đặt vé đoàn — cần xác minh."
+            ),
+            "estimated_impact_vnd": max(0.0, net),
         }
 
-    # Mặc định thận trọng cho cờ kiểm soát khác
+    # 5. Không phát hiện sai lệch theo quy tắc quan sát được
     return {
-        "business_status": "NEEDS_REVIEW",
-        "dss_tier": "RECONCILIATION",
-        "audit_category": "STATISTICAL_FLAG",
-        "status_label_vi": STATUS_LABELS_VI["NEEDS_REVIEW"],
-        "reason_vi": "Giao dịch có cờ kiểm soát cần đối chiếu POS.",
-        "estimated_impact_vnd": abs(expected_net - net),
+        "business_status": "NO_ANOMALY_DETECTED",
+        "dss_tier": "NORMAL",
+        "audit_category": "NO_ANOMALY_DETECTED",
+        "status_label_vi": STATUS_LABELS_VI["NO_ANOMALY_DETECTED"],
+        "reason_vi": "Không phát hiện sai lệch theo quy tắc kiểm tra hiện hành (chưa xác nhận đối soát thủ công).",
+        "estimated_impact_vnd": 0.0,
     }
+
+
+def _build_date_cinema_filter(
+    cinema_key: Optional[int],
+    start_date: Any,
+    end_date: Any,
+) -> tuple[str, Dict[str, Any]]:
+    clauses = ["1=1"]
+    params: Dict[str, Any] = {}
+    if cinema_key is not None:
+        clauses.append("t.cinema_key = :cinema_key")
+        params["cinema_key"] = int(cinema_key)
+    if start_date is not None and end_date is not None:
+        clauses.append("d.full_date BETWEEN :start_date AND :end_date")
+        params["start_date"] = start_date
+        params["end_date"] = end_date
+    return " AND ".join(clauses), params
 
 
 def load_reclassified_ticket_summary(
@@ -266,89 +264,67 @@ def load_reclassified_ticket_summary(
 ) -> Dict[str, Any]:
     """
     Thống kê phân loại lại ở mức giao dịch và mức suất chiếu từ `fact_ticket`
-    mà KHÔNG làm thay đổi dữ liệu gốc.
+    chỉ bằng đặc trưng quan sát được (không dùng `is_anomaly` / `anomaly_type`),
+    và KHÔNG làm thay đổi dữ liệu gốc.
     """
-    clauses = ["1=1"]
-    params: Dict[str, Any] = {}
-    if cinema_key is not None:
-        clauses.append("t.cinema_key = :cinema_key")
-        params["cinema_key"] = int(cinema_key)
-    if start_date is not None and end_date is not None:
-        clauses.append("d.full_date BETWEEN :start_date AND :end_date")
-        params["start_date"] = start_date
-        params["end_date"] = end_date
-    where_sql = " AND ".join(clauses)
+    where_sql, params = _build_date_cinema_filter(cinema_key, start_date, end_date)
 
     # Phân loại bằng SQL tương đương hoàn toàn với `classify_ticket_transaction`
-    status_expr = """
+    status_expr = f"""
         CASE
             WHEN t.qty <= 0 OR t.list_price < 0 OR t.net_amount < 0 OR t.qty > r.capacity
                 THEN 'CONFIRMED_DATA_ERROR'
-            WHEN t.is_anomaly = 0 AND (t.anomaly_type IS NULL OR t.anomaly_type = '')
-                THEN 'NO_ANOMALY_DETECTED'
-            WHEN t.anomaly_type = 'price_zero' OR (t.net_amount = 0 AND t.list_price > 0)
+            WHEN t.net_amount = 0 AND t.list_price > 0
                 THEN CASE
                     WHEN COALESCE(p.discount_rate, 0) >= 0.9999
-                         AND t.discount_amount >= (t.list_price * t.qty - 100)
+                         AND t.discount_amount >= (t.list_price * t.qty - {REVENUE_DIFF_TOLERANCE_VND})
                          AND NULLIF(TRIM(COALESCE(p.discount_name, '')), '') IS NOT NULL
                         THEN 'VALID_PROMOTION'
-                    WHEN (t.list_price * t.qty > 0 AND t.discount_amount >= (t.list_price * t.qty - 100))
+                    WHEN t.list_price * t.qty > 0
+                         AND t.discount_amount >= (t.list_price * t.qty - {REVENUE_DIFF_TOLERANCE_VND})
                         THEN 'DISCOUNT_MATH_MATCHED'
                     ELSE 'NEEDS_REVIEW'
                 END
-            WHEN t.anomaly_type = 'revenue_mismatch'
-                THEN CASE
-                    WHEN ABS(t.net_amount - (t.list_price * t.qty - t.discount_amount)) <= 100
-                        THEN 'DISCOUNT_MATH_MATCHED'
-                    ELSE 'NEEDS_REVIEW'
-                END
-            WHEN t.anomaly_type = 'qty_spike'
+            WHEN ABS(t.net_amount - (t.list_price * t.qty - t.discount_amount)) > {REVENUE_DIFF_TOLERANCE_VND}
                 THEN 'NEEDS_REVIEW'
-            ELSE 'NEEDS_REVIEW'
+            WHEN t.qty >= {GROUP_QTY_THRESHOLD} AND t.qty <= r.capacity
+                THEN 'NEEDS_REVIEW'
+            ELSE 'NO_ANOMALY_DETECTED'
         END
     """
 
-    tier_expr = """
+    tier_expr = f"""
         CASE
             WHEN t.qty <= 0 OR t.list_price < 0 OR t.net_amount < 0 OR t.qty > r.capacity
                 THEN 'PRIORITY_ACTION'
-            WHEN t.is_anomaly = 0 AND (t.anomaly_type IS NULL OR t.anomaly_type = '')
-                THEN 'NORMAL'
-            WHEN t.anomaly_type = 'price_zero' OR (t.net_amount = 0 AND t.list_price > 0)
+            WHEN t.net_amount = 0 AND t.list_price > 0
                 THEN 'PROMO_INFO'
-            WHEN t.anomaly_type = 'revenue_mismatch'
-                 AND ABS(t.net_amount - (t.list_price * t.qty - t.discount_amount)) <= 100
-                THEN 'PROMO_INFO'
-            ELSE 'RECONCILIATION'
+            WHEN ABS(t.net_amount - (t.list_price * t.qty - t.discount_amount)) > {REVENUE_DIFF_TOLERANCE_VND}
+                THEN 'RECONCILIATION'
+            WHEN t.qty >= {GROUP_QTY_THRESHOLD} AND t.qty <= r.capacity
+                THEN 'RECONCILIATION'
+            ELSE 'NORMAL'
         END
     """
 
-    impact_expr = """
+    impact_expr = f"""
         CASE
             WHEN t.qty <= 0 OR t.list_price < 0 OR t.net_amount < 0
                 THEN ABS((t.list_price * t.qty - t.discount_amount) - t.net_amount)
             WHEN t.qty > r.capacity
                 THEN GREATEST(0, t.list_price * t.qty)
-            WHEN t.is_anomaly = 0 AND (t.anomaly_type IS NULL OR t.anomaly_type = '')
-                THEN 0
-            WHEN t.anomaly_type = 'price_zero' OR (t.net_amount = 0 AND t.list_price > 0)
+            WHEN t.net_amount = 0 AND t.list_price > 0
                 THEN CASE
-                    WHEN (t.list_price * t.qty > 0 AND t.discount_amount >= (t.list_price * t.qty - 100))
+                    WHEN t.list_price * t.qty > 0
+                         AND t.discount_amount >= (t.list_price * t.qty - {REVENUE_DIFF_TOLERANCE_VND})
                         THEN 0
                     ELSE GREATEST(0, t.list_price * t.qty - t.discount_amount)
                 END
-            WHEN t.anomaly_type = 'revenue_mismatch'
-                THEN CASE
-                    WHEN ABS(t.net_amount - (t.list_price * t.qty - t.discount_amount)) <= 100 THEN 0
-                    ELSE ABS(t.net_amount - (t.list_price * t.qty - t.discount_amount))
-                END
-            WHEN t.anomaly_type = 'qty_spike'
-                THEN CASE
-                    WHEN ABS(t.net_amount - (t.list_price * t.qty - t.discount_amount)) <= 100
-                        THEN GREATEST(0, t.net_amount)
-                    ELSE ABS(t.net_amount - (t.list_price * t.qty - t.discount_amount))
-                END
-            ELSE ABS(t.net_amount - (t.list_price * t.qty - t.discount_amount))
+            WHEN ABS(t.net_amount - (t.list_price * t.qty - t.discount_amount)) > {REVENUE_DIFF_TOLERANCE_VND}
+                THEN ABS(t.net_amount - (t.list_price * t.qty - t.discount_amount))
+            WHEN t.qty >= {GROUP_QTY_THRESHOLD} AND t.qty <= r.capacity
+                THEN GREATEST(0, t.net_amount)
+            ELSE 0
         END
     """
 
@@ -361,11 +337,14 @@ def load_reclassified_ticket_summary(
                 t.cinema_key,
                 t.room_key,
                 t.movie_key,
-                t.is_anomaly,
-                t.anomaly_type,
                 t.net_amount,
                 t.list_price,
+                t.discount_amount,
                 t.qty,
+                r.capacity,
+                (t.net_amount = 0 AND t.list_price > 0) AS is_zero_price_rule,
+                (ABS(t.net_amount - (t.list_price * t.qty - t.discount_amount)) > {REVENUE_DIFF_TOLERANCE_VND}) AS is_rev_diff_rule,
+                (t.qty >= {GROUP_QTY_THRESHOLD} AND t.qty <= r.capacity) AS is_group_qty_rule,
                 {status_expr} AS business_status,
                 {tier_expr} AS dss_tier,
                 {impact_expr} AS estimated_impact_vnd
@@ -379,7 +358,6 @@ def load_reclassified_ticket_summary(
             SELECT
                 date_key, time_key, cinema_key, room_key, movie_key,
                 COUNT(DISTINCT txn_id) AS total_txns,
-                COUNT(DISTINCT CASE WHEN is_anomaly = 1 THEN txn_id END) AS raw_anom_txns,
                 COUNT(DISTINCT CASE WHEN business_status = 'NEEDS_REVIEW' THEN txn_id END) AS needs_review_txns,
                 COUNT(DISTINCT CASE WHEN business_status = 'CONFIRMED_DATA_ERROR' THEN txn_id END) AS confirmed_error_txns,
                 COUNT(DISTINCT CASE WHEN business_status = 'VALID_PROMOTION' THEN txn_id END) AS valid_promotion_txns,
@@ -393,7 +371,6 @@ def load_reclassified_ticket_summary(
         )
         SELECT
             (SELECT COUNT(*) FROM classified) AS total_txns,
-            (SELECT COUNT(*) FROM classified WHERE is_anomaly = 1) AS raw_anomaly_txns,
             (SELECT COUNT(*) FROM classified WHERE business_status = 'VALID_PROMOTION') AS valid_promotion_txns,
             (SELECT COUNT(*) FROM classified WHERE business_status = 'DISCOUNT_MATH_MATCHED') AS discount_math_matched_txns,
             (SELECT COUNT(*) FROM classified WHERE business_status = 'NEEDS_REVIEW') AS needs_review_txns,
@@ -402,14 +379,13 @@ def load_reclassified_ticket_summary(
             (SELECT COUNT(*) FROM classified WHERE dss_tier = 'PRIORITY_ACTION') AS priority_action_txns,
             (SELECT COUNT(*) FROM classified WHERE dss_tier = 'RECONCILIATION') AS reconciliation_txns,
             (SELECT COUNT(*) FROM classified WHERE dss_tier = 'PROMO_INFO' AND business_status != 'VALID_PROMOTION') AS promo_info_txns,
-            (SELECT COUNT(*) FROM classified WHERE business_status = 'NEEDS_REVIEW' AND anomaly_type = 'price_zero') AS unverified_zero_price_txns,
-            (SELECT COUNT(*) FROM classified WHERE dss_tier = 'RECONCILIATION' AND anomaly_type = 'revenue_mismatch') AS revenue_diff_txns,
-            (SELECT COUNT(*) FROM classified WHERE dss_tier = 'RECONCILIATION' AND anomaly_type = 'revenue_mismatch' AND net_amount > (list_price * qty + 100)) AS revenue_over_list_txns,
-            (SELECT COUNT(*) FROM classified WHERE dss_tier = 'RECONCILIATION' AND anomaly_type = 'qty_spike') AS group_qty_txns,
+            (SELECT COUNT(*) FROM classified WHERE business_status = 'NEEDS_REVIEW' AND is_zero_price_rule) AS unverified_zero_price_txns,
+            (SELECT COUNT(*) FROM classified WHERE dss_tier = 'RECONCILIATION' AND is_rev_diff_rule) AS revenue_diff_txns,
+            (SELECT COUNT(*) FROM classified WHERE dss_tier = 'RECONCILIATION' AND is_rev_diff_rule AND net_amount > (list_price * qty + {REVENUE_DIFF_TOLERANCE_VND})) AS revenue_over_list_txns,
+            (SELECT COUNT(*) FROM classified WHERE dss_tier = 'RECONCILIATION' AND NOT is_rev_diff_rule AND is_group_qty_rule) AS group_qty_txns,
             (SELECT COALESCE(SUM(estimated_impact_vnd), 0) FROM classified WHERE dss_tier IN ('PRIORITY_ACTION', 'RECONCILIATION')) AS estimated_impact_vnd,
             (SELECT COALESCE(SUM(estimated_impact_vnd), 0) FROM classified WHERE dss_tier = 'PROMO_INFO' AND business_status != 'VALID_PROMOTION') AS promo_notional_vnd,
             COUNT(*) AS total_showtimes,
-            COUNT(*) FILTER (WHERE raw_anom_txns > 0) AS raw_anomaly_showtimes,
             COUNT(*) FILTER (WHERE priority_action_txns > 0 OR reconciliation_txns > 0) AS review_required_showtimes,
             COUNT(*) FILTER (WHERE priority_action_txns > 0) AS confirmed_error_showtimes,
             COUNT(*) FILTER (WHERE reconciliation_txns > 0) AS reconciliation_showtimes,
@@ -427,7 +403,9 @@ def load_reclassified_ticket_summary(
                 t.cinema_key,
                 t.room_key,
                 t.movie_key,
-                t.anomaly_type,
+                (t.net_amount = 0 AND t.list_price > 0) AS is_zero_price_rule,
+                (ABS(t.net_amount - (t.list_price * t.qty - t.discount_amount)) > {REVENUE_DIFF_TOLERANCE_VND}) AS is_rev_diff_rule,
+                (t.qty >= {GROUP_QTY_THRESHOLD} AND t.qty <= r.capacity) AS is_group_qty_rule,
                 {status_expr} AS business_status,
                 {tier_expr} AS dss_tier,
                 {impact_expr} AS estimated_impact_vnd
@@ -450,9 +428,9 @@ def load_reclassified_ticket_summary(
             COUNT(DISTINCT CASE WHEN c.dss_tier = 'PROMO_INFO' AND c.business_status != 'VALID_PROMOTION' THEN c.txn_id END) AS promo_info_txns,
             COUNT(DISTINCT CASE WHEN c.business_status = 'VALID_PROMOTION' THEN c.txn_id END) AS valid_promotion_txns,
             COUNT(DISTINCT CASE WHEN c.business_status = 'DISCOUNT_MATH_MATCHED' THEN c.txn_id END) AS discount_math_matched_txns,
-            COUNT(DISTINCT CASE WHEN c.business_status = 'NEEDS_REVIEW' AND c.anomaly_type = 'price_zero' THEN c.txn_id END) AS unverified_zero_price_txns,
-            COUNT(DISTINCT CASE WHEN c.dss_tier = 'RECONCILIATION' AND c.anomaly_type = 'revenue_mismatch' THEN c.txn_id END) AS revenue_diff_txns,
-            COUNT(DISTINCT CASE WHEN c.dss_tier = 'RECONCILIATION' AND c.anomaly_type = 'qty_spike' THEN c.txn_id END) AS group_qty_txns,
+            COUNT(DISTINCT CASE WHEN c.business_status = 'NEEDS_REVIEW' AND c.is_zero_price_rule THEN c.txn_id END) AS unverified_zero_price_txns,
+            COUNT(DISTINCT CASE WHEN c.dss_tier = 'RECONCILIATION' AND c.is_rev_diff_rule THEN c.txn_id END) AS revenue_diff_txns,
+            COUNT(DISTINCT CASE WHEN c.dss_tier = 'RECONCILIATION' AND NOT c.is_rev_diff_rule AND c.is_group_qty_rule THEN c.txn_id END) AS group_qty_txns,
             COALESCE(SUM(c.estimated_impact_vnd) FILTER (WHERE c.dss_tier IN ('PRIORITY_ACTION', 'RECONCILIATION')), 0) AS estimated_impact_vnd
         FROM classified c
         JOIN cinema_dw.dim_date d ON c.date_key = d.date_key
@@ -489,4 +467,91 @@ def load_reclassified_ticket_summary(
             for k, v in summary.items()
         },
         "showtimes": showtimes_df,
+    }
+
+
+def _compute_prf1(tp: int, fp: int, fn: int) -> Dict[str, Any]:
+    precision = tp / (tp + fp) if (tp + fp) > 0 else 0.0
+    recall = tp / (tp + fn) if (tp + fn) > 0 else 0.0
+    f1 = (2.0 * precision * recall / (precision + recall)) if (precision + recall) > 0 else 0.0
+    return {
+        "tp": int(tp),
+        "fp": int(fp),
+        "fn": int(fn),
+        "precision": round(precision, 6),
+        "recall": round(recall, 6),
+        "f1": round(f1, 6),
+    }
+
+
+def evaluate_rules_vs_synthetic_labels(
+    engine: Engine,
+    *,
+    cinema_key: Optional[int] = None,
+    start_date=None,
+    end_date=None,
+) -> Dict[str, Any]:
+    """
+    Hàm đánh giá riêng (offline benchmark) đối chiếu bộ quy tắc quan sát được
+    với nhãn tổng hợp (`is_anomaly`, `anomaly_type`) trên `fact_ticket`:
+    trả về Precision / Recall / F1 tổng thể và theo từng loại (`price_zero`,
+    `revenue_mismatch`, `qty_spike`).
+    """
+    where_sql, params = _build_date_cinema_filter(cinema_key, start_date, end_date)
+    sql = text(f"""
+        WITH eval AS (
+            SELECT
+                (t.is_anomaly = 1) AS lbl_any,
+                (t.anomaly_type = 'price_zero') AS lbl_zero,
+                (t.anomaly_type = 'revenue_mismatch') AS lbl_rev,
+                (t.anomaly_type = 'qty_spike') AS lbl_qty,
+                (
+                    t.qty <= 0
+                    OR t.list_price < 0
+                    OR t.net_amount < 0
+                    OR t.qty > r.capacity
+                    OR (t.net_amount = 0 AND t.list_price > 0)
+                    OR ABS(t.net_amount - (t.list_price * t.qty - t.discount_amount)) > {REVENUE_DIFF_TOLERANCE_VND}
+                    OR (t.qty >= {GROUP_QTY_THRESHOLD} AND t.qty <= r.capacity)
+                ) AS rule_any,
+                (t.net_amount = 0 AND t.list_price > 0) AS rule_zero,
+                (ABS(t.net_amount - (t.list_price * t.qty - t.discount_amount)) > {REVENUE_DIFF_TOLERANCE_VND}) AS rule_rev,
+                (t.qty >= {GROUP_QTY_THRESHOLD} AND t.qty <= r.capacity) AS rule_qty
+            FROM cinema_dw.fact_ticket t
+            JOIN cinema_dw.dim_date d ON t.date_key = d.date_key
+            JOIN cinema_dw.dim_room r ON t.room_key = r.room_key
+            WHERE {where_sql}
+        )
+        SELECT
+            COUNT(*) AS total_txns,
+            COUNT(*) FILTER (WHERE rule_any AND lbl_any) AS any_tp,
+            COUNT(*) FILTER (WHERE rule_any AND NOT lbl_any) AS any_fp,
+            COUNT(*) FILTER (WHERE NOT rule_any AND lbl_any) AS any_fn,
+            COUNT(*) FILTER (WHERE rule_zero AND lbl_zero) AS zero_tp,
+            COUNT(*) FILTER (WHERE rule_zero AND NOT lbl_zero) AS zero_fp,
+            COUNT(*) FILTER (WHERE NOT rule_zero AND lbl_zero) AS zero_fn,
+            COUNT(*) FILTER (WHERE rule_rev AND lbl_rev) AS rev_tp,
+            COUNT(*) FILTER (WHERE rule_rev AND NOT lbl_rev) AS rev_fp,
+            COUNT(*) FILTER (WHERE NOT rule_rev AND lbl_rev) AS rev_fn,
+            COUNT(*) FILTER (WHERE rule_qty AND lbl_qty) AS qty_tp,
+            COUNT(*) FILTER (WHERE rule_qty AND NOT lbl_qty) AS qty_fp,
+            COUNT(*) FILTER (WHERE NOT rule_qty AND lbl_qty) AS qty_fn
+        FROM eval
+    """)
+
+    with engine.connect() as conn:
+        row = conn.execute(sql, params).mappings().first()
+
+    if not row or int(row["total_txns"] or 0) == 0:
+        return {"status": "NO_DATA", "total_txns": 0, "overall": {}, "by_type": {}}
+
+    return {
+        "status": "OK",
+        "total_txns": int(row["total_txns"]),
+        "overall": _compute_prf1(int(row["any_tp"]), int(row["any_fp"]), int(row["any_fn"])),
+        "by_type": {
+            "price_zero": _compute_prf1(int(row["zero_tp"]), int(row["zero_fp"]), int(row["zero_fn"])),
+            "revenue_mismatch": _compute_prf1(int(row["rev_tp"]), int(row["rev_fp"]), int(row["rev_fn"])),
+            "qty_spike": _compute_prf1(int(row["qty_tp"]), int(row["qty_fp"]), int(row["qty_fn"])),
+        },
     }

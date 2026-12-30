@@ -212,14 +212,6 @@ with c2:
     )
 
 with c3:
-    capacity = st.number_input(
-        "Tổng sức chứa",
-        min_value=1,
-        step=1,
-        value=max(1, _default_val("capacity", 1000)),
-        help="Tổng số ghế của tất cả các suất chiếu trong ngày (Capacity).",
-        key=f"dr_cap_{state_suffix}",
-    )
     concession_transactions = st.number_input(
         "Số giao dịch bắp nước",
         min_value=0,
@@ -228,6 +220,9 @@ with c3:
         help="Tổng số hóa đơn/giao dịch bắp nước trong ngày (Con Trans Actual).",
         key=f"dr_con_{state_suffix}",
     )
+
+# Giữ giá trị sức chứa nội bộ để đáp ứng ràng buộc schema DB (CHECK capacity > 0)
+capacity = max(1, _default_val("capacity", 1000), int(admit_actual))
 
 notes = st.text_area(
     "Ghi chú vận hành (không bắt buộc):",
@@ -274,16 +269,14 @@ metrics = compute_daily_report_metrics(
     concession_transactions=int(concession_transactions),
 )
 
-m1, m2, m3, m4, m5 = st.columns(5)
+m1, m2, m3, m4 = st.columns(4)
 with m1:
-    kpi_card("Tỷ lệ lấp đầy ghế", format_metric_value(metrics["occupancy"], "pct2"), "Khách thực tế / Sức chứa")
-with m2:
     kpi_card("Tỷ lệ GD bắp nước", format_metric_value(metrics["sr"], "pct1"), "GD bắp nước / Lượt khách")
-with m3:
+with m2:
     kpi_card("Giá vé bình quân", format_metric_value(metrics["atp"], "currency_vnd"), "DT vé / Lượt khách")
-with m4:
+with m3:
     kpi_card("DT bắp nước / lượt", format_metric_value(metrics["spp"], "currency_vnd"), "DT bắp nước / Lượt khách")
-with m5:
+with m4:
     kpi_card("Giá trị GD bắp nước", format_metric_value(metrics["asp"], "currency_vnd"), "DT bắp nước / GD")
 
 st.caption(
@@ -396,7 +389,6 @@ try:
         st.markdown(
             f"**Tổng hợp {agg['days_count']} bản ghi gần nhất:** "
             f"Khách thực tế **{agg['admit_actual']:,}** / Mục tiêu **{agg['admit_target']:,}** · "
-            f"Lấp đầy **{format_metric_value(agg['occupancy'], 'pct2')}** · "
             f"%SR **{format_metric_value(agg['sr'], 'pct1')}** · "
             f"ATP **{format_metric_value(agg['atp'], 'currency_vnd')}** · "
             f"SPP **{format_metric_value(agg['spp'], 'currency_vnd')}** · "
@@ -404,24 +396,10 @@ try:
         )
 
         disp = df_reports.copy()
-        disp["Tỷ lệ lấp đầy"] = disp.apply(
-            lambda r: format_metric_value(
-                compute_daily_report_metrics(
-                    admit_target=int(r["admit_target"]),
-                    admit_actual=int(r["admit_actual"]),
-                    bo_net=float(r["bo_net"]),
-                    co_net=float(r["co_net"]),
-                    capacity=int(r["capacity"]),
-                    concession_transactions=int(r["concession_transactions"]),
-                )["occupancy"],
-                "pct2",
-            ),
-            axis=1,
-        )
         disp = disp[[
             "report_date", "cinema_name", "admit_target", "admit_actual",
-            "bo_net", "co_net", "capacity", "concession_transactions",
-            "Tỷ lệ lấp đầy", "status", "revision_no", "entered_by",
+            "bo_net", "co_net", "concession_transactions",
+            "status", "revision_no", "entered_by",
         ]].rename(columns={
             "report_date": "Ngày",
             "cinema_name": "Rạp",
@@ -429,7 +407,6 @@ try:
             "admit_actual": "Thực tế",
             "bo_net": "DT vé (VND)",
             "co_net": "DT bắp nước (VND)",
-            "capacity": "Sức chứa",
             "concession_transactions": "GD bắp nước",
             "status": "Trạng thái",
             "revision_no": "Phiên bản",

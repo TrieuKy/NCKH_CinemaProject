@@ -266,3 +266,24 @@ Theo đúng thỏa thuận nghiệm thu Data Contract của Task 5.1, hệ thố
    - Tính toán `spp_per_seat = fnb_revenue_clean / ticket_qty_clean` (chia theo tổng số vé sạch bán ra thay vì số giao dịch vé), giúp ban quản lý đánh giá chính xác mức chi tiêu ẩm thực bình quân trên từng lượt khán giả vào rạp.
 3. **Phòng vệ mẫu số 0 cho Occupancy:**
    - Nâng cấp công thức `(s.qty_clean::NUMERIC / dr.capacity)` thành `(s.qty_clean::NUMERIC / NULLIF(dr.capacity, 0))` trong `sql/03_views.sql` nhằm phòng vệ trường hợp phòng chiếu chưa cấu hình sức chứa.
+
+---
+
+## 5. Chuẩn hóa Nghiệp vụ V2 (Task H & H.2)
+
+Tầng view V2 (`sql/10_ticket_business_v2.sql`) và tầng kiểm soát giao dịch (`core/ticket_audit.py`) tách biệt hoàn toàn khỏi nhãn tổng hợp `is_anomaly` / `anomaly_type`, chỉ sử dụng các đặc trưng quan sát được:
+
+1. **Quy tắc phân loại vé quan sát được (`core/ticket_audit.py`, `vw_ops_daily_kpi_v2`):**
+   - **Sai dữ liệu cấu trúc (`CONFIRMED_DATA_ERROR`):** `qty <= 0 OR list_price < 0 OR net_amount < 0 OR qty > capacity`.
+   - **Vé 0đ:** `net_amount = 0 AND list_price > 0` (tách thành `VALID_PROMOTION`, `DISCOUNT_MATH_MATCHED`, hoặc `NEEDS_REVIEW` tùy mức giảm giá và chứng từ).
+   - **Lệch doanh thu:** `ABS(net_amount - (list_price * qty - discount_amount)) > 100`.
+   - **Nhóm vé đoàn:** `qty >= 10` (`GROUP_QTY_THRESHOLD = 10`) và `qty <= capacity`.
+   - Nhãn `is_anomaly` / `anomaly_type` chỉ được giữ trong hàm đánh giá riêng `evaluate_rules_vs_synthetic_labels` để đo Precision / Recall.
+2. **Lọc dòng F&B V2 (`vw_ops_fnb_line_v2`):**
+   - Loại bỏ điều kiện `f.is_anomaly = 0`, thay bằng các điều kiện quan sát được: `f.qty > 0`, `f.line_amount >= 0`, `t.qty > 0`, `t.list_price >= 0`, `t.net_amount >= 0`, `t.qty <= r.capacity`, và khớp ngữ cảnh giao dịch (`date_key`, `time_key`, `cinema_key`, `customer_key`, `channel_key`).
+3. **ATP hai biến thể (`vw_ops_daily_kpi_v2`):**
+   - `atp = net_ticket_revenue / NULLIF(eligible_tickets, 0)`: Giá vé trung bình trên toàn bộ vé hợp lệ (bao gồm cả vé 0đ).
+   - `atp_paid = net_ticket_revenue / NULLIF(paid_tickets, 0)`: Giá vé trung bình chỉ tính trên vé có thanh toán (`net_amount > 0`), giúp đánh giá đơn giá thực thu không bị pha loãng bởi vé 0đ.
+4. **Chi tiêu bắp nước trên vé (`vw_ops_daily_kpi_v2`):**
+   - `spp_proxy = fnb_revenue_net / NULLIF(eligible_tickets, 0)`: Chi tiêu bắp nước bình quân trên mỗi vé hợp lệ (VNĐ/vé).
+   - `spt = fnb_revenue_net / NULLIF(eligible_ticket_txns, 0)`: Chi tiêu bắp nước bình quân trên mỗi giao dịch vé (VNĐ/giao dịch vé).
