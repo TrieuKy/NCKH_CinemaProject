@@ -139,12 +139,24 @@ def operations_page(engine,user,ck):
     if admits:
         st.write(f"Khoảng cách số vé tới mục tiêu: {fmt(max(0,admits-a['admits_proxy']))} vé.")
     advice=recommend(a,b,comparable=result['comparable'],targets=targets,service_ready=ready,campaign_ready=campaign_ready)
-    for item in advice:
-        with st.container(border=True):
-            st.markdown(f"**{KPI_NAMES.get(item['kpi'],item['kpi'])} — {STATUS.get(item['status'],item['status'])}**")
-            st.write(item['reason'])
-            st.write('Nên làm: '+item['action'])
-            st.caption('Theo dõi: '+item['measure'])
+    missing_metrics=[label for key,label,_ in METRICS if a.get(key) is None]
+    missing_metrics.append('Tỷ lệ lấp đầy ghế (chưa đủ lịch chiếu để xác minh)')
+    st.info('**Chỉ số chưa đủ dữ liệu / chưa xác minh:** ' + '; '.join(missing_metrics) + '.')
+    actionable=[item for item in advice if result['comparable'] and item['status'] in ('TRIAL','MONITOR')]
+    unverified=[item for item in advice if item not in actionable]
+    if actionable:
+        for item in actionable:
+            with st.container(border=True):
+                st.markdown(f"**{KPI_NAMES.get(item['kpi'],item['kpi'])} — {STATUS.get(item['status'],item['status'])}**")
+                st.write(item['reason'])
+                st.write('Nên làm: '+item['action'])
+                st.caption('Theo dõi: '+item['measure'])
+    else:
+        st.info('Chưa đủ căn cứ định lượng để đưa ra khuyến nghị can thiệp trong kỳ này.')
+    if unverified:
+        with st.expander(f'Các hạng mục chưa đủ căn cứ / tạm giữ ({len(unverified)})',expanded=False):
+            for item in unverified:
+                st.markdown(f"- **{KPI_NAMES.get(item['kpi'],item['kpi'])} ({STATUS.get(item['status'],item['status'])}):** {item['reason']}")
     st.caption('Không phải dự báo tác động nhân quả; ưu tiên dựa trên luật nghiệp vụ. Quyết định cuối cùng thuộc người quản lý.')
     tracking_panel(engine,user,ck,end,days,advice,targets,ready,campaign_ready)
     st.subheader('2. Bằng chứng phân tích')
@@ -229,11 +241,28 @@ def finance_overview(engine,user,ck):
     for col,key,label in [(cols[0],'ticket_revenue_clean','Doanh thu vé thuần'),(cols[1],'fnb_revenue_clean','Doanh thu bắp nước')]:
         col.metric(label,fmt(a[key],'money'),delta(a[key],b[key],'money') if result['comparable'] else None)
     cols[2].metric('Tổng doanh thu thuần',fmt(a['ticket_revenue_clean']+a['fnb_revenue_clean'],'money'))
-    st.caption(f"Số vé ghi nhận: {fmt(a.get('recorded_tickets'),'count')} (Vé có thanh toán: {fmt(a.get('paid_tickets'),'count')} | Vé 0đ khuyến mãi/ưu đãi: {fmt(a.get('zero_price_tickets'),'count')}).")
+    st.caption(
+        f"Số vé ghi nhận (tổng): {fmt(a.get('recorded_tickets'),'count')} "
+        f"(Vé có thanh toán: {fmt(a.get('paid_tickets'),'count')} | Vé 0đ khuyến mãi/ưu đãi: {fmt(a.get('zero_price_tickets'),'count')}) · "
+        f"Số vé sạch tính KPI (ATP/SPP): {fmt(a.get('admits_proxy'),'count')}."
+    )
     if result['daily']:
-        chart=pd.DataFrame(result['daily']).rename(columns={'date':'Ngày','ticket':'Vé','fnb':'F&B'}).set_index('Ngày').astype(float)
-        st.line_chart(chart)
+        chart=pd.DataFrame(result['daily']).rename(columns={'date':'Ngày','ticket':'Vé','fnb':'F&B','admits':'Số vé sạch'}).set_index('Ngày').astype(float)
+        st.line_chart(chart[['Vé','F&B']])
         st.dataframe(chart.reset_index(),hide_index=True,use_container_width=True)
+    if result.get('by_cinema'):
+        st.subheader('Đối chiếu doanh thu và số vé theo rạp (cùng kỳ)')
+        cdf=pd.DataFrame(result['by_cinema'])
+        cdf['Tổng doanh thu']=(cdf['ticket_revenue_clean'].astype(float)+cdf['fnb_revenue_clean'].astype(float))
+        cdf_disp=cdf.rename(columns={
+            'cinema_name':'Rạp',
+            'ticket_revenue_clean':'Doanh thu vé thuần',
+            'fnb_revenue_clean':'Doanh thu bắp nước',
+            'admits_proxy':'Số vé sạch',
+            'recorded_tickets':'Số vé ghi nhận',
+        })
+        st.bar_chart(cdf_disp.set_index('Rạp')[['Doanh thu vé thuần','Doanh thu bắp nước']])
+        st.dataframe(cdf_disp[['Rạp','Doanh thu vé thuần','Doanh thu bắp nước','Tổng doanh thu','Số vé sạch','Số vé ghi nhận']],hide_index=True,use_container_width=True)
     st.subheader('Chỉ số kinh doanh')
     st.dataframe(table_metrics(a,b),hide_index=True,use_container_width=True)
     st.caption('Doanh thu bắp nước chỉ gồm dòng hợp lệ khớp giao dịch vé đủ điều kiện. Chi tiêu bắp nước trên mỗi vé dùng số vé ghi nhận hợp lệ, không dùng số hóa đơn vé.')
@@ -256,14 +285,21 @@ def reviews_page(engine,user,ck):
     df['sentiment_final']=df['sentiment_final'].fillna('').astype(str).str.upper()
     classified=df[df['sentiment_final'].isin(['POSITIVE','NEUTRAL','NEGATIVE'])].copy()
     coverage=len(classified)/len(df)
-    cols=st.columns(3)
-    cols[0].metric('Đánh giá',len(df))
-    cols[1].metric('Điểm sao trung bình',f"{pd.to_numeric(df['rating'],errors='coerce').mean():.2f}/5" if df['rating'].notna().any() else 'Chưa xác định')
-    cols[2].metric('Có nhãn NLP hợp lệ',fmt(coverage,'rate'))
+    cols=st.columns(4)
+    cols[0].metric('Tổng đánh giá trong kỳ',len(df))
+    cols[1].metric('Đã phân tích NLP hợp lệ',len(classified))
+    cols[2].metric('Độ bao phủ NLP',fmt(coverage,'rate'))
+    cols[3].metric('Điểm sao trung bình',f"{pd.to_numeric(df['rating'],errors='coerce').mean():.2f}/5" if df['rating'].notna().any() else 'Chưa xác định')
     if not classified.empty:
         sentiment=classified['sentiment_final'].value_counts().reindex(['POSITIVE','NEUTRAL','NEGATIVE'],fill_value=0)
         sentiment.index=['Tích cực','Trung tính','Tiêu cực']
         st.bar_chart(sentiment)
+    st.info(
+        "**Cách phân loại chủ đề & Giới hạn mô hình NLP:** Chủ đề được gán bằng bộ từ khóa/luật nghiệp vụ "
+        "(Hàng chờ & Bắp nước, Giá cả & Vé, Phòng chiếu & Âm thanh, Thái độ phục vụ, Vệ sinh) kết hợp nhãn cảm xúc NLP có sẵn tại thời điểm sao lưu "
+        "(một đánh giá có thể khớp nhiều chủ đề). Mô hình có thể bỏ sót ngữ cảnh châm biếm/tiếng lóng; ngưỡng ≥10 đánh giá và ≥70% bao phủ là giả định nghiên cứu, "
+        "không kết luận quan hệ nhân quả."
+    )
     st.subheader('Việc cần kiểm tra tại rạp')
     if len(classified)<10 or coverage<.70:
         st.info('Chưa đủ mẫu hoặc độ bao phủ NLP thấp; chưa đề xuất chiến lược từ phản hồi.')

@@ -128,10 +128,47 @@ with c3:
         icon="📅",
     )
 
-# Đặt tên hiển thị thân thiện cho các nhóm thực tế
+# Đặt tên hiển thị thân thiện theo hành vi từ rfm_cluster_profile
+_CLUSTER_NAME_MAP: dict[int, str] = {}
+if not profile_df.empty and {"cluster_id", "cluster_name"}.issubset(profile_df.columns):
+    for _, pr in profile_df.iterrows():
+        cid_val = pr.get("cluster_id")
+        cname_val = str(pr.get("cluster_name") or "").strip()
+        if pd.notna(cid_val) and cname_val:
+            _CLUSTER_NAME_MAP[int(cid_val)] = cname_val
+
+_SEGMENT_DESCRIPTIONS = {
+    "VIP": "Mua vé gần đây, tần suất cao và chi tiêu lớn nhất; tỷ lệ mua combo cao.",
+    "Trung thành": "Quay lại đều đặn với tần suất và mức chi tiêu ổn định.",
+    "Tiềm năng": "Mới phát sinh giao dịch hoặc chi tiêu trung bình, có dư địa tăng tần suất.",
+    "Mới": "Hội viên mới gia nhập, số lần mua còn ít.",
+    "Có nguy cơ rời bỏ": "Lâu chưa quay lại rạp hoặc tần suất giảm rõ rệt so với nhóm tích cực.",
+    "Ngủ đông": "Đã rất lâu không phát sinh giao dịch, tần suất và chi tiêu thấp.",
+}
+
+
+def _cluster_label(cid_raw: object, fallback_name: object = None) -> str:
+    if pd.notna(cid_raw):
+        cid_int = int(float(cid_raw))
+        if cid_int in _CLUSTER_NAME_MAP:
+            return _CLUSTER_NAME_MAP[cid_int]
+        if fallback_name and str(fallback_name).strip():
+            return str(fallback_name).strip()
+        return f"Nhóm {cid_int}"
+    return "Chưa phân nhóm"
+
+
 def _friendly_group_name(row: pd.Series) -> str:
-    cid = row.get("cluster_id")
-    return f"Nhóm {cid}"
+    return _cluster_label(row.get("cluster_id"), row.get("cluster_name"))
+
+
+def _describe_group(name: str, row: pd.Series) -> str:
+    if name in _SEGMENT_DESCRIPTIONS:
+        return _SEGMENT_DESCRIPTIONS[name]
+    rec = format_decimal(row.get("avg_recency", 0), 1)
+    freq = format_decimal(row.get("avg_frequency", 0), 1)
+    mon = format_currency(row.get("avg_monetary", 0), compact=True)
+    return f"Trung bình {rec} ngày chưa quay lại, {freq} lần mua, chi tiêu {mon}."
 
 # ---------------------------------------------------------------------------
 # HAI BIỂU ĐỒ CHÍNH
@@ -178,14 +215,15 @@ if not dist_df.empty:
     with st.container(border=True):
         panel_header("Đặc điểm từng nhóm khách hàng", "Tóm tắt tần suất mua, mức chi tiêu và thời gian quay lại")
         tbl = dist_df.copy()
-        tbl["Nhóm"] = tbl.apply(_friendly_group_name, axis=1)
+        tbl["Nhóm khách hàng"] = tbl.apply(_friendly_group_name, axis=1)
+        tbl["Đặc điểm hành vi"] = tbl.apply(lambda r: _describe_group(r["Nhóm khách hàng"], r), axis=1)
         tbl["Số hội viên"] = tbl["member_count"].apply(lambda x: f"{int(x):,}")
         tbl["Tỷ trọng"] = tbl["member_count"].apply(lambda x: f"{int(x) / max(total_members, 1):.1%}")
         tbl["Số ngày từ lần mua cuối (TB)"] = tbl["avg_recency"].apply(lambda x: f"{format_decimal(x, 1)} ngày")
         tbl["Số lần mua (TB)"] = tbl["avg_frequency"].apply(lambda x: f"{format_decimal(x, 1)} lần")
         tbl["Chi tiêu TB"] = tbl["avg_monetary"].apply(lambda x: format_currency(x, compact=True))
         st.dataframe(
-            tbl[["Nhóm", "Số hội viên", "Tỷ trọng", "Số ngày từ lần mua cuối (TB)", "Số lần mua (TB)", "Chi tiêu TB"]],
+            tbl[["Nhóm khách hàng", "Đặc điểm hành vi", "Số hội viên", "Tỷ trọng", "Số ngày từ lần mua cuối (TB)", "Số lần mua (TB)", "Chi tiêu TB"]],
             use_container_width=True,
             hide_index=True,
         )
@@ -193,18 +231,21 @@ if not dist_df.empty:
     largest = dist_df.sort_values("member_count", ascending=False).iloc[0]
     highest_spend = dist_df.sort_values("avg_monetary", ascending=False).iloc[0]
     highest_recency = dist_df.sort_values("avg_recency", ascending=False).iloc[0]
+    largest_name = _friendly_group_name(largest)
+    highest_spend_name = _friendly_group_name(highest_spend)
+    highest_recency_name = _friendly_group_name(highest_recency)
 
     attention_items = [
-        f"Nhóm đông nhất là Nhóm {largest['cluster_id']} với {int(largest['member_count']):,} hội viên ({int(largest['member_count']) / max(total_members, 1):.1%}).",
-        f"Nhóm chi tiêu cao nhất là Nhóm {highest_spend['cluster_id']} (trung bình {format_currency(highest_spend['avg_monetary'], compact=True)}/hội viên).",
-        f"Nhóm lâu chưa quay lại nhất là Nhóm {highest_recency['cluster_id']} (trung bình {format_decimal(highest_recency['avg_recency'], 1)} ngày kể từ lần mua gần nhất).",
+        f"Nhóm đông nhất là **{largest_name}** với {int(largest['member_count']):,} hội viên ({int(largest['member_count']) / max(total_members, 1):.1%}).",
+        f"Nhóm chi tiêu cao nhất là **{highest_spend_name}** (trung bình {format_currency(highest_spend['avg_monetary'], compact=True)}/hội viên).",
+        f"Nhóm lâu chưa quay lại nhất là **{highest_recency_name}** (trung bình {format_decimal(highest_recency['avg_recency'], 1)} ngày kể từ lần mua gần nhất).",
     ]
     attention_box(attention_items, title="Điều gì cần chú ý?", level="info")
 
     with st.container(border=True):
         panel_header("Gợi ý hành động cho quản lý", "Các hướng chăm sóc phù hợp theo từng nhóm")
-        st.markdown(f"• **Giữ chân nhóm chi tiêu cao (Nhóm {highest_spend['cluster_id']}):** Ưu tiên quyền lợi thành viên, đặt vé sớm hoặc tặng combo bắp nước dịp sinh nhật.")
-        st.markdown(f"• **Kích thích quay lại (Nhóm {highest_recency['cluster_id']}):** Gửi thông báo phim mới sắp chiếu hoặc ưu đãi vé vào các ngày giữa tuần.")
+        st.markdown(f"• **Giữ chân nhóm chi tiêu cao ({highest_spend_name}):** Ưu tiên quyền lợi thành viên, đặt vé sớm hoặc tặng combo bắp nước dịp sinh nhật.")
+        st.markdown(f"• **Kích thích quay lại ({highest_recency_name}):** Gửi thông báo phim mới sắp chiếu hoặc ưu đãi vé vào các ngày giữa tuần.")
         st.markdown("• **Chuyển đổi nhóm phổ thông:** Khuyến khích nâng hạng thành viên khi mua kèm combo bắp nước.")
 
 # ---------------------------------------------------------------------------
@@ -233,7 +274,7 @@ with st.expander("🔬 Thông tin kỹ thuật & kiểm định (dành cho nghi�
                 r=[r_val, f_val, m_val],
                 theta=categories,
                 fill="toself",
-                name=f"Cluster {row['cluster_id']}",
+                name=_friendly_group_name(row),
                 line=dict(color=CHART_PALETTE[idx % len(CHART_PALETTE)]),
             ))
         apply_chart_theme(fig_radar, title="RFM Radar Profile (k=3)", height=320)

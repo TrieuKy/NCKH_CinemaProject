@@ -535,3 +535,85 @@ def save_daily_report(
         "warnings": warnings,
         "dw_overlap": overlap,
     }
+
+
+def reconcile_report_with_recorded_revenue(
+    engine: Engine,
+    cinema_key: int,
+    report_date: date,
+    *,
+    bo_net_vnd: float,
+    co_net_vnd: float,
+    admit_actual: int,
+    tolerance_pct: float = 0.05,
+) -> dict[str, Any]:
+    """
+    Đối chiếu số liệu nhập ở Báo cáo cuối ngày với doanh thu giao dịch đã ghi nhận
+    (ưu tiên vw_ops_daily_kpi_v2, fallback vw_daily_kpi) cho cùng (cinema_key, report_date).
+    """
+    row = None
+    source_view = None
+    with engine.connect() as conn:
+        for view_name, sql_str in (
+            (
+                "vw_ops_daily_kpi_v2",
+                """
+                SELECT COALESCE(SUM(ticket_revenue_clean), 0) AS rec_bo,
+                       COALESCE(SUM(fnb_revenue_clean), 0) AS rec_co,
+                       COALESCE(SUM(admits_proxy), 0) AS rec_admits
+                FROM cinema_dw.vw_ops_daily_kpi_v2 v
+                JOIN cinema_dw.dim_date d USING(date_key)
+                WHERE v.cinema_key = :ck AND d.full_date = :dt
+                """,
+            ),
+            (
+                "vw_daily_kpi",
+                """
+                SELECT COALESCE(SUM(ticket_revenue), 0) AS rec_bo,
+                       COALESCE(SUM(fnb_revenue), 0) AS rec_co,
+                       COALESCE(SUM(tickets_sold), 0) AS rec_admits
+                FROM cinema_dw.vw_daily_kpi
+                WHERE cinema_key = :ck AND full_date = :dt
+                """,
+            ),
+        ):
+            try:
+                res = conn.execute(text(sql_str), {"ck": int(cinema_key), "dt": report_date}).mappings().first()
+                if res and (float(res["rec_bo"] or 0) > 0 or float(res["rec_co"] or 0) > 0 or int(res["rec_admits"] or 0) > 0):
+                    row = res
+                    source_view = view_name
+                    break
+            except Exception:
+                continue
+
+    if row is None:
+        return {"has_recorded": False, "warnings": []}
+
+    rec_bo = float(row["rec_bo"] or 0)
+    rec_co = float(row["rec_co"] or 0)
+    rec_admits = int(row["rec_admits"] or 0)
+    warnings: list[str] = []
+
+    def _check_diff(label: str, entered: float, recorded: float, is_money: bool = True) -> None:
+        if recorded <= 0:
+            return
+        diff_pct = abs(entered - recorded) / recorded
+        if diff_pct > tolerance_pct:
+            e_str = f"{entered:,.0f} đ" if is_money else f"{int(entered):,}"
+            r_str = f"{recorded:,.0f} đ" if is_money else f"{int(recorded):,}"
+            warnings.append(
+                f"{label} nhập ({e_str}) lệch {diff_pct * 100:.1f}% so với dữ liệu giao dịch ghi nhận ({r_str})."
+            )
+
+    _check_diff("Doanh thu vé thuần", float(bo_net_vnd), rec_bo, is_money=True)
+    _check_diff("Doanh thu bắp nước thuần", float(co_net_vnd), rec_co, is_money=True)
+    _check_diff("Lượt khách thực tế", float(admit_actual), float(rec_admits), is_money=False)
+
+    return {
+        "has_recorded": True,
+        "source_view": source_view,
+        "recorded_bo": rec_bo,
+        "recorded_co": rec_co,
+        "recorded_admits": rec_admits,
+        "warnings": warnings,
+    }

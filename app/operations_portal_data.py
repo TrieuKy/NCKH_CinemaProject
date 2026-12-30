@@ -129,10 +129,29 @@ def load_finance(engine,user,cinema_key,end,days):
         rows = _daily(conn,ck,prev,end)
         current=[r for r in rows if start<=r['full_date']<=end]
         reference=[r for r in rows if prev<=r['full_date']<=prev_end]
+        by_cinema = [dict(r) for r in conn.execute(text('''
+            SELECT c.cinema_key, c.cinema_name,
+                   COALESCE(SUM(v.ticket_revenue_clean), 0) AS ticket_revenue_clean,
+                   COALESCE(SUM(v.fnb_revenue_clean), 0) AS fnb_revenue_clean,
+                   COALESCE(SUM(v.admits_proxy), 0) AS admits_proxy,
+                   COALESCE(SUM(v.recorded_tickets), 0) AS recorded_tickets
+            FROM cinema_dw.dim_cinema c
+            LEFT JOIN (
+                SELECT v.cinema_key, v.ticket_revenue_clean, v.fnb_revenue_clean,
+                       v.admits_proxy, v.recorded_tickets
+                FROM cinema_dw.vw_ops_daily_kpi_v2 v
+                JOIN cinema_dw.dim_date d USING(date_key)
+                WHERE d.full_date BETWEEN :a AND :b
+            ) v ON v.cinema_key = c.cinema_key
+            GROUP BY c.cinema_key, c.cinema_name
+            ORDER BY c.cinema_key
+        '''), {'a': start, 'b': end}).mappings()]
         return {'current':aggregate_kpis(current),'reference':aggregate_kpis(reference),
                 'comparable':compare_days(current,reference,_flags(conn,prev,end),start,prev,days),
                 'daily':[{'date':r['full_date'],'ticket':r['ticket_revenue_clean'],
-                          'fnb':r['fnb_revenue_clean']} for r in current],
+                          'fnb':r['fnb_revenue_clean'],
+                          'admits':r.get('admits_proxy') or 0} for r in current],
+                'by_cinema': by_cinema,
                 'period':(start,end,prev,prev_end),'days_present':len(current)}
 
 

@@ -120,17 +120,31 @@ if role == "STAFF":
 # ---------------------------------------------------------------------------
 # TỔNG QUAN THEO RẠP
 # ---------------------------------------------------------------------------
+sync_by_cinema = (
+    {int(sr["cinema_key"]): sr for _, sr in sync_df.iterrows()}
+    if not sync_df.empty and "cinema_key" in sync_df.columns
+    else {}
+)
 cols_cinema = st.columns(len(visible_cinemas))
 for col, (ck, cname) in zip(cols_cinema, visible_cinemas.items()):
     with col:
         cinema_row = summary_df[summary_df["cinema_key"] == ck] if not summary_df.empty else pd.DataFrame()
+        sr = sync_by_cinema.get(ck)
+        sync_at = (
+            sr["last_sync_at"].strftime("%d/%m/%Y %H:%M")
+            if sr is not None and pd.notna(sr.get("last_sync_at"))
+            else "Chưa từng đồng bộ (dữ liệu nạp sẵn)"
+        )
+        source_active = bool(sr is not None and sr.get("is_active"))
+        source_label = "Google Maps (đã bật)" if source_active else "Google Maps (chưa cấu hình đồng bộ)"
         if cinema_row.empty:
             with st.container(border=True):
-                panel_header(cname, "Trạng thái dữ liệu đánh giá")
+                panel_header(cname, "Trạng thái: Chưa có dữ liệu")
+                st.caption(f"Nguồn: {source_label} · Đồng bộ: {sync_at}")
                 st.markdown(
                     '<div style="padding:16px;background:#F8FAFC;border:1px dashed #CBD5E1;'
                     'border-radius:10px;text-align:center;">'
-                    '<strong style="color:#475569;">NO DATA</strong><br>'
+                    '<strong style="color:#475569;">CHƯA CÓ DỮ LIỆU</strong><br>'
                     '<small style="color:#64748B;">Chưa có đánh giá Google Maps tại rạp này</small>'
                     '</div>',
                     unsafe_allow_html=True,
@@ -139,11 +153,17 @@ for col, (ck, cname) in zip(cols_cinema, visible_cinemas.items()):
             r = cinema_row.iloc[0]
             with st.container(border=True):
                 latest_dt = format_date(r["latest_review_date"]) if r.get("latest_review_date") else "N/A"
-                panel_header(cname, f"Đánh giá mới nhất: {latest_dt}")
-                kpi_card(title="Tổng đánh giá", value=int(r.get("total_reviews", 0)), unit="đánh giá", icon="💬")
+                total_rev = int(r.get("total_reviews", 0))
+                proc_rev = int(sr.get("processed_reviews") or 0) if sr is not None else 0
+                panel_header(cname, f"Trạng thái: Đang hoạt động · Đánh giá mới nhất: {latest_dt}")
+                kpi_card(title="Tổng đánh giá", value=total_rev, unit="đánh giá", icon="💬")
                 avg_rating = r.get("avg_rating")
                 if avg_rating is not None and pd.notna(avg_rating):
                     kpi_card(title="Điểm sao trung bình", value=f"{float(avg_rating):.1f} / 5", icon="⭐")
+                st.caption(
+                    f"Nguồn: **{source_label}** · Đồng bộ gần nhất: **{sync_at}** · "
+                    f"Đã phân tích NLP: **{proc_rev:,}/{total_rev:,}**"
+                )
 
 # ---------------------------------------------------------------------------
 # CẬP NHẬT ĐÁNH GIÁ TỪ GOOGLE MAPS (MANAGER-ONLY)

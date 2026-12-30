@@ -249,10 +249,21 @@ admissions_fc = fc_df[fc_df["metric_type"] == "admissions"] if (not fc_df.empty 
 if fc_meta["is_operational_ready"] and not fc_df.empty:
     section_header("Dự báo lượng khách 14 ngày tới", icon="📈")
     target_df = admissions_fc if not admissions_fc.empty else fc_df
+    used_models = ", ".join(sorted(target_df["model_name"].dropna().unique().tolist())) if "model_name" in target_df.columns else "N/A"
     if not admissions_fc.empty:
-        notice("Nguồn dự báo: <strong>Lượt khách hằng ngày</strong> từ Báo cáo cuối ngày.", type="info")
+        notice(
+            f"<strong>Nguồn dữ liệu:</strong> Lượt khách hằng ngày từ Báo cáo cuối ngày (<code>daily_manager_report</code>) · "
+            f"<strong>Mô hình:</strong> <code>{_html.escape(used_models)}</code> · "
+            f"<strong>Phạm vi kiểm thử:</strong> Tập giữ lại theo thời gian trên dữ liệu báo cáo gần nhất (chi tiết WAPE/RMSE ở mục Kiểm định bên dưới).",
+            type="info",
+        )
     else:
-        notice("Nguồn dự báo: <strong>Số vé bán theo khung giờ</strong> từ dữ liệu giao dịch.", type="info")
+        notice(
+            f"<strong>Nguồn dữ liệu:</strong> Số vé bán theo khung giờ từ dữ liệu giao dịch (<code>fact_showtime_summary</code>) · "
+            f"<strong>Mô hình:</strong> <code>{_html.escape(used_models)}</code> · "
+            f"<strong>Phạm vi kiểm thử:</strong> Hậu kiểm chuỗi thời gian trên dữ liệu vé lịch sử.",
+            type="info",
+        )
     target_col = target_df["target_date"].apply(lambda x: x.date() if isinstance(x, pd.Timestamp) else x)
     valid_fc = target_df[
         (~target_df["is_test"])
@@ -260,6 +271,11 @@ if fc_meta["is_operational_ready"] and not fc_df.empty:
         & (target_col <= fc_meta["horizon_end"])
     ].sort_values("target_date")
     _plot_forecast(valid_fc, label="Dự báo 14 ngày tới", technical=False)
+    st.caption(
+        "⚠️ **Giới hạn dự báo:** Khoảng dao động (`yhat_lower` – `yhat_upper`) là ước lượng heuristic từ sai số kiểm định, "
+        "không phải khoảng tin cậy 95% chuẩn hóa. Mô hình chưa phản ánh các yếu tố đột biến ngoài lịch sử như phim bom tấn mới phát hành, "
+        "chương trình khuyến mãi đột xuất, thời tiết hoặc sự kiện cạnh tranh."
+    )
 else:
     from app.data_access import get_db_engine
     from core.forecast import MIN_DAILY_REPORT_DAYS, check_daily_admissions_readiness, load_daily_manager_admissions

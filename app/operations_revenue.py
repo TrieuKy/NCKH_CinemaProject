@@ -71,11 +71,15 @@ def historical_dss(engine,user,ck):
     ck=manager_scope(user,ck)
     from core.dss import load_dss_inputs_from_db,run_dss_from_dataframes
     inputs=load_dss_inputs_from_db(ReadOnlyEngine(engine),cinema_key=ck)
-    # Legacy F&B ratios/occupancy are not V2-compatible. Keep RFM and anomaly
-    # audit only; use the existing Operations Engine for F&B, and separate reviews.
+    # Legacy F&B ratios/occupancy are not V2-compatible. Keep RFM, forecast and
+    # anomaly audit; use the existing Operations Engine for F&B, and separate reviews.
     return [d.to_dict() for d in run_dss_from_dataframes(
-        rfm_profile_df=inputs['rfm_profile_df'],anomaly_df=inputs['anomaly_df'],
-        member_last_txn_date=inputs['member_last_txn_date'],reference_date=date.today(),
+        rfm_profile_df=inputs.get('rfm_profile_df'),
+        anomaly_df=inputs.get('anomaly_df'),
+        forecast_df=inputs.get('forecast_df'),
+        observed_last_date=inputs.get('observed_last_date'),
+        member_last_txn_date=inputs.get('member_last_txn_date'),
+        reference_date=date.today(),
         mode='historical_audit')]
 
 
@@ -116,16 +120,30 @@ def rfm_page(engine,user,ck):
 
 def whatif_page(engine,user,ck,end,days):
     import streamlit as st
+    from app.operations_portal import fmt
     st.header('What-if — mô phỏng theo giả định')
     st.warning('Không dự báo tác động nhân quả, không xác nhận sức chứa và không tự thay đổi giá.')
+    finance_res = load_finance(engine,user,ck,end,days)
+    try:
+        baseline = make_baseline(finance_res, ck)
+    except ValueError as exc:
+        st.error(
+            f"Không đủ dữ liệu nền để chạy mô phỏng ({exc}). "
+            f"Kỳ chọn hiện có {finance_res['days_present']}/{days} ngày dữ liệu. "
+            "Vui lòng chọn khoảng ngày khác có đủ giao dịch vé và bắp nước."
+        )
+        return
     price=st.slider('Thay đổi ATP (%)',-30,30,0,key='portal_wif_price')
     volume=st.slider('Thay đổi số vé (%)',-30,30,0,key='portal_wif_volume')
     disc=st.slider('Giảm giá F&B giả định (%)',0,30,0,key='portal_wif_disc')
     boost=st.slider('Thay đổi xác suất mua nhóm cân nhắc (điểm %)',-20,20,0,key='portal_wif_boost')
     if st.button('Tính kịch bản',key='portal_wif_run'):
-        r=scenario(engine,user,ck,end,days,price_change_pct=price/100,volume_change_pct=volume/100,fnb_promo_discount_pct=disc/100,fnb_attach_boost_pp=boost/100)
+        from core.what_if import simulate_behavioral_scenario
+        r=simulate_behavioral_scenario(baseline,price_change_pct=price/100,volume_change_pct=volume/100,fnb_promo_discount_pct=disc/100,fnb_attach_boost_pp=boost/100).to_dict()
+        if not r or not r.get('scenario_metrics'):
+            st.error('Không tính được kết quả kịch bản từ dữ liệu nền hiện tại.')
+            return
         st.caption('Giả định hành vi mô phỏng: 25% thường mua, 35% không mua, 40% cân nhắc; độ nhạy F&B 0,6; độ co giãn vé 0. Không phải tỷ lệ quan sát thực nghiệm.')
-        from app.operations_portal import fmt
         metric_rows = [
             ('ticket_revenue_clean', 'Doanh thu vé thuần', 'money'),
             ('fnb_revenue_clean', 'Doanh thu bắp nước', 'money'),
@@ -133,7 +151,20 @@ def whatif_page(engine,user,ck,end,days):
             ('ticket_qty_clean', 'Số vé ghi nhận hợp lệ', 'count'),
             ('attach_rate', 'Tỷ lệ giao dịch có mua bắp nước', 'rate'),
         ]
-        st.dataframe([{'Chỉ số': label, 'Giá trị giả định': fmt(r['scenario_metrics'].get(k), kind)} for k, label, kind in metric_rows], hide_index=True, use_container_width=True)
+        base_m = r.get('baseline_metrics') or {}
+        scen_m = r['scenario_metrics']
+        rows_tbl = []
+        for k, label, kind in metric_rows:
+            bv = base_m.get(k)
+            sv = scen_m.get(k)
+            diff = (float(sv) - float(bv)) if (bv is not None and sv is not None) else None
+            rows_tbl.append({
+                'Chỉ số': label,
+                'Kỳ nền': fmt(bv, kind),
+                'Kịch bản giả định': fmt(sv, kind),
+                'Chênh lệch': fmt(diff, kind) if diff is not None else '—',
+            })
+        st.dataframe(rows_tbl, hide_index=True, use_container_width=True)
         for msg in r['assumptions']+r['limitations']+r['warnings']: st.caption(msg)
 
 
@@ -147,8 +178,26 @@ def dss_page(engine,user,ck):
         if not decisions: st.info('Không có kết quả vượt điều kiện luật hiện tại.')
         for d in decisions:
             with st.container(border=True):
-                st.write(d['title']); st.caption(f"{d['source_model']} | {d['as_of_date']} | {d['severity']}")
-                st.write(d['recommendation']); st.write(d['explanation']); st.write(d['evidence'])
+                st.markdown(f"**{d['title']}**")
+                st.caption(f"{d['source_model']} | {d['as_of_date']} | {d['severity']}")
+                st.write(d['recommendation'])
+                exp = d.get('explanation')
+                if isinstance(exp, dict):
+                    if exp.get('what_happened'):
+                        st.markdown(f"- **Hiện trạng:** {exp['what_happened']}")
+                    if exp.get('why_triggered'):
+                        st.markdown(f"- **Lý do kích hoạt:** {exp['why_triggered']}")
+                    if exp.get('why_recommended'):
+                        st.markdown(f"- **Cơ sở khuyến nghị:** {exp['why_recommended']}")
+                    checks = exp.get('manager_checks') or []
+                    if checks:
+                        st.markdown("- **Kiểm tra đề xuất:** " + "; ".join(str(c) for c in checks))
+                elif exp:
+                    st.write(exp)
+                ev = d.get('evidence') or {}
+                if isinstance(ev, dict) and ev:
+                    ev_summary = ', '.join(f"{k}: {v}" for k, v in list(ev.items())[:5])
+                    st.caption(f"Bằng chứng tóm tắt: {ev_summary}")
                 for note in d['limitations']: st.caption(note)
     st.subheader('Kiểm tra dữ liệu bán vé theo bằng chứng (3 nhóm)')
     audit_res = load_reclassified_ticket_summary(ReadOnlyEngine(engine), cinema_key=ck)
@@ -220,18 +269,15 @@ def dss_page(engine,user,ck):
             "- Việc nên làm: bổ sung đối chiếu voucher/đổi điểm thành viên ở kỳ vận hành tiếp theo; không coi vé 0đ là sự cố nếu không có bằng chứng vô hiệu."
         )
 
-    with st.expander('Thông tin kiểm định (dành cho nghiên cứu)', expanded=False):
-        st.json({
-            'total_txns': total_txns,
-            'no_anomaly_detected_txns': int(s.get('no_anomaly_detected_txns', 0)),
-            'discount_math_matched_txns': int(s.get('discount_math_matched_txns', 0)),
-            'valid_promotion_txns': valid_promo_txns,
-            'needs_review_txns': int(s.get('needs_review_txns', 0)),
-            'confirmed_error_txns': int(s.get('confirmed_error_txns', 0)),
-            'priority_action_txns': priority_txns,
-            'reconciliation_txns': reconcil_txns,
-            'promo_info_txns': promo_txns,
-            'raw_anomaly_txns': int(s.get('raw_anomaly_txns', 0)),
-            'raw_anomaly_showtimes': int(s.get('raw_anomaly_showtimes', 0)),
-            'review_required_showtimes': review_showtimes,
-        })
+    with st.expander('Tóm tắt số liệu kiểm định (dành cho nghiên cứu)', expanded=False):
+        audit_rows = [
+            ('Tổng giao dịch vé', f"{total_txns:,}"),
+            ('Không phát hiện bất thường', f"{int(s.get('no_anomaly_detected_txns', 0)):,}"),
+            ('Khớp phép tính giảm giá', f"{int(s.get('discount_math_matched_txns', 0)):,}"),
+            ('Khuyến mãi đã xác minh nguồn', f"{valid_promo_txns:,}"),
+            ('Cần xử lý ưu tiên', f"{priority_txns:,}"),
+            ('Cần đối chiếu', f"{reconcil_txns:,}"),
+            ('Thông tin khuyến mãi / vé 0đ', f"{promo_txns:,}"),
+            ('Suất chiếu cần rà soát', f"{review_showtimes:,} / {total_showtimes:,}"),
+        ]
+        st.dataframe([{'Chỉ số': k, 'Giá trị': v} for k, v in audit_rows], hide_index=True, use_container_width=True)

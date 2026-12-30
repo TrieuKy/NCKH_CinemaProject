@@ -44,6 +44,7 @@ from core.daily_report import (
     get_daily_report_history,
     list_daily_reports,
     normalize_currency_to_vnd,
+    reconcile_report_with_recorded_revenue,
     save_daily_report,
     validate_daily_report_input,
 )
@@ -289,6 +290,27 @@ for err in val_errors:
     notice(err, type="error")
 for warn in val_warnings:
     notice(warn, type="warning")
+
+try:
+    recon = reconcile_report_with_recorded_revenue(
+        engine,
+        cinema_key=cinema_key,
+        report_date=report_date,
+        bo_net_vnd=bo_vnd_preview,
+        co_net_vnd=co_vnd_preview,
+        admit_actual=int(admit_actual),
+    )
+    if recon.get("has_recorded"):
+        if recon["warnings"]:
+            for rw in recon["warnings"]:
+                notice(f"Đối chiếu giao dịch ({recon['source_view']}): {rw}", type="warning")
+        else:
+            notice(
+                f"Đối chiếu giao dịch ({recon['source_view']}): Số liệu nhập khớp trong ngưỡng 5% với doanh thu ghi nhận.",
+                type="info",
+            )
+except Exception:
+    pass
 
 # Xác nhận trước khi lưu
 confirm_save = st.checkbox(

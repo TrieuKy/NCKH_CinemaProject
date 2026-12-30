@@ -176,15 +176,21 @@ def render_home_page(user: dict[str,Any]):
         rows=conn.execute(text('SELECT * FROM cinema_dw.vw_ops_daily_kpi_v2 WHERE full_date BETWEEN :start AND :end'+(' AND cinema_key=:ck' if ck is not None else '')),{**params,'start':start,'end':last}).mappings().all()
         metrics=aggregate_kpis(rows)
         report_count=conn.execute(text('SELECT count(*) FROM cinema_dw.daily_manager_report WHERE report_date=:today'+(' AND cinema_key=:ck' if ck is not None else '')),{**params,'today':date.today()}).scalar_one()
+        report_last=conn.execute(text('SELECT max(report_date) FROM cinema_dw.daily_manager_report'+where),params).scalar_one_or_none()
         fc_last=conn.execute(text('SELECT max(target_date) FROM cinema_dw.forecast_result WHERE is_test=FALSE'+(' AND cinema_key=:ck' if ck is not None else '')),params).scalar_one_or_none()
         review_last=conn.execute(text('SELECT max(published_date) FROM cinema_dw.review_raw'+where),params).scalar_one_or_none()
-    section_header('Số liệu giao dịch V2',f'{format_date(start)} – {format_date(last)} · Dữ liệu mô phỏng nghiên cứu')
+    section_header('Số liệu giao dịch V2',f'{format_date(start)} – {format_date(last)} · Dữ liệu mô phỏng nghiên cứu (cập nhật đến {format_date(last)})')
+    notice(
+        f'<strong>Phạm vi dữ liệu mô phỏng:</strong> Khối KPI 7 ngày trên dùng bộ dữ liệu giao dịch POS mô phỏng nghiên cứu (cập nhật đến ngày <strong>{format_date(last)}</strong>), '
+        f'tách biệt với báo cáo nhập tay hàng ngày (cập nhật gần nhất: <strong>{format_date(report_last) if report_last else "Chưa có"}</strong>).',
+        type='info',
+    )
     labels=(('Doanh thu vé thuần','ticket_revenue_clean','money'),('Doanh thu bắp nước','fnb_revenue_clean','money'),('Số vé ghi nhận','recorded_tickets','count'),('Chi tiêu bắp nước / vé','spp_proxy','money'),('Tỷ lệ giao dịch có mua bắp nước','attach_rate','rate'))
     for col,(label,key,kind) in zip(st.columns(5),labels):
         with col: kpi_card(label,fmt(metrics[key],kind))
     st.caption(f"Số vé ghi nhận gồm {fmt(metrics['paid_tickets'],'count')} vé có thanh toán và {fmt(metrics['zero_price_tickets'],'count')} vé 0đ (khuyến mãi/ưu đãi). Không cộng báo cáo nhập tay; số vé ghi nhận không phải lượt khách thực tế qua cổng soát vé.")
     section_header('Tình trạng vận hành')
-    for col,label,value in zip(st.columns(3),('Báo cáo hôm nay','Ngày cuối dự báo đã lưu','Ngày đánh giá mới nhất'),(str(report_count),format_date(fc_last) if fc_last else 'Chưa có',format_date(review_last) if review_last else 'Chưa có')):
+    for col,label,value in zip(st.columns(4),('Dữ liệu POS cập nhật đến','Báo cáo cuối ngày hôm nay','Ngày cuối dự báo đã lưu','Ngày đánh giá mới nhất'),(format_date(last),str(report_count),format_date(fc_last) if fc_last else 'Chưa có',format_date(review_last) if review_last else 'Chưa có')):
         with col: kpi_card(label,value)
     st.caption('Ngày cuối dự báo không xác nhận dự báo còn hiệu lực. Kiểm tra trang Dự báo để xem độ mới và chất lượng.')
     section_header('Thao tác nhanh')
