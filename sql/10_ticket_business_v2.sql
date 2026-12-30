@@ -19,8 +19,8 @@ FROM cinema_dw.fact_fnb f
 JOIN cinema_dw.fact_ticket t USING (txn_id)
 JOIN cinema_dw.dim_room r ON t.room_key = r.room_key
 JOIN cinema_dw.vw_ops_product_catalog p USING (product_key)
-WHERE f.is_anomaly = 0
-  AND f.qty > 0
+WHERE f.qty > 0
+  AND f.line_amount >= 0
   AND t.qty > 0
   AND t.list_price >= 0
   AND t.net_amount >= 0
@@ -57,8 +57,6 @@ WITH ticket_classified AS (
         t.cinema_key,
         t.qty,
         t.net_amount,
-        t.is_anomaly,
-        t.anomaly_type,
         (
             t.qty <= 0
             OR t.list_price < 0
@@ -66,7 +64,7 @@ WITH ticket_classified AS (
             OR t.qty > r.capacity
         ) AS is_confirmed_error,
         (
-            (t.anomaly_type = 'price_zero' OR (t.net_amount = 0 AND t.list_price > 0))
+            (t.net_amount = 0 AND t.list_price > 0)
             AND NOT (
                 COALESCE(p.discount_rate, 0) >= 0.9999
                 AND t.discount_amount >= (t.list_price * t.qty - 100)
@@ -75,13 +73,11 @@ WITH ticket_classified AS (
             AND NOT (t.list_price * t.qty > 0 AND t.discount_amount >= (t.list_price * t.qty - 100))
         ) AS is_unverified_zero,
         (
-            t.anomaly_type = 'qty_spike'
-            AND t.qty > 0
+            t.qty >= 10
             AND t.qty <= r.capacity
         ) AS is_group_review,
         (
-            t.anomaly_type = 'revenue_mismatch'
-            AND ABS(t.net_amount - (t.list_price * t.qty - t.discount_amount)) > 100
+            ABS(t.net_amount - (t.list_price * t.qty - t.discount_amount)) > 100
         ) AS is_rev_diff_review
     FROM cinema_dw.fact_ticket t
     JOIN cinema_dw.dim_room r ON t.room_key = r.room_key
@@ -93,8 +89,8 @@ t AS (
         cinema_key,
         COUNT(*) FILTER (WHERE qty > 0) AS recorded_ticket_txns,
         COALESCE(SUM(qty) FILTER (WHERE qty > 0), 0) AS recorded_tickets,
-        COALESCE(SUM(qty) FILTER (WHERE qty > 0 AND net_amount > 0), 0) AS paid_tickets,
-        COALESCE(SUM(qty) FILTER (WHERE qty > 0 AND net_amount = 0), 0) AS zero_price_tickets,
+        COALESCE(SUM(qty) FILTER (WHERE NOT is_confirmed_error AND net_amount > 0), 0) AS paid_tickets,
+        COALESCE(SUM(qty) FILTER (WHERE NOT is_confirmed_error AND net_amount = 0), 0) AS zero_price_tickets,
         COUNT(*) FILTER (WHERE NOT is_confirmed_error) AS eligible_ticket_txns,
         COALESCE(SUM(qty) FILTER (WHERE NOT is_confirmed_error), 0) AS eligible_tickets,
         COALESCE(SUM(net_amount) FILTER (WHERE NOT is_confirmed_error), 0) AS net_ticket_revenue,
@@ -125,7 +121,7 @@ raw_f AS (
         date_key,
         cinema_key,
         COUNT(*) AS fnb_lines_raw,
-        COUNT(*) FILTER (WHERE is_anomaly = 1) AS fnb_anomaly_lines
+        COUNT(*) FILTER (WHERE qty <= 0 OR line_amount < 0) AS fnb_anomaly_lines
     FROM cinema_dw.fact_fnb
     GROUP BY date_key, cinema_key
 )
@@ -166,6 +162,7 @@ SELECT
     COALESCE(f.fnb_revenue_net, 0)::numeric / NULLIF(t.eligible_tickets, 0) AS spp_proxy,
     COALESCE(f.fnb_revenue_net, 0)::numeric / NULLIF(t.eligible_ticket_txns, 0) AS spt,
     t.net_ticket_revenue::numeric / NULLIF(t.eligible_tickets, 0) AS atp,
+    t.net_ticket_revenue::numeric / NULLIF(t.paid_tickets, 0) AS atp_paid,
     COALESCE(f.fnb_invoices, 0)::numeric / NULLIF(t.eligible_ticket_txns, 0) AS attach_rate,
     COALESCE(f.fnb_revenue_net, 0)::numeric / NULLIF(f.fnb_invoices, 0) AS average_basket,
     COALESCE(f.combo_invoices, 0)::numeric / NULLIF(f.fnb_invoices, 0) AS combo_penetration,

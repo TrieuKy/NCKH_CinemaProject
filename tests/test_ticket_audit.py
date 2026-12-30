@@ -1,15 +1,18 @@
 """
 tests/test_ticket_audit.py
 --------------------------
-Kiểm thử tầng phân loại giao dịch vé theo bằng chứng (Task H):
+Kiểm thử tầng phân loại giao dịch vé theo đặc trưng quan sát được (Task H.2):
+- Không phụ thuộc nhãn tổng hợp `is_anomaly` / `anomaly_type`.
 - Vé 0đ có voucher / đổi điểm / vé tặng hợp lệ -> VALID_PROMOTION.
 - Vé giảm giá 100% khớp phép tính nhưng chưa có chứng cứ chương trình -> DISCOUNT_MATH_MATCHED.
 - Vé 0đ chưa có thông tin voucher -> NEEDS_REVIEW.
-- Vé giảm giá 50% bình thường -> NO_ANOMALY_DETECTED; có cờ mismatch nhưng khớp công thức -> DISCOUNT_MATH_MATCHED.
-- Giao dịch vé đoàn hợp lệ (qty lớn, trong sức chứa) -> NEEDS_REVIEW; vượt sức chứa -> CONFIRMED_DATA_ERROR.
+- Vé giảm giá 50% khớp công thức -> NO_ANOMALY_DETECTED.
+- Giao dịch vé đoàn hợp lệ (`qty >= GROUP_QTY_THRESHOLD` và `<= room_capacity`) -> NEEDS_REVIEW;
+  vượt sức chứa -> CONFIRMED_DATA_ERROR.
 - Giao dịch hủy / hoàn -> CANCELLED_OR_REFUNDED.
-- Thực thu vượt giá niêm yết không có phụ phí -> CONFIRMED_DATA_ERROR.
-- Đồng bộ tuyệt đối giữa Python (`classify_ticket_transaction`) và SQL (`load_reclassified_ticket_summary`).
+- Thực thu vượt giá niêm yết không có phụ phí -> CONFIRMED_DATA_ERROR khi đã xác minh không phụ phí.
+- Đồng bộ giữa Python (`classify_ticket_transaction`) và SQL (`load_reclassified_ticket_summary`),
+  và hàm đánh giá riêng `evaluate_rules_vs_synthetic_labels` (Precision/Recall).
 """
 
 from __future__ import annotations
@@ -17,7 +20,9 @@ from __future__ import annotations
 from sqlalchemy import text
 
 from core.ticket_audit import (
+    GROUP_QTY_THRESHOLD,
     classify_ticket_transaction,
+    evaluate_rules_vs_synthetic_labels,
     load_reclassified_ticket_summary,
 )
 from etl.db import assert_isolated_test_db
@@ -25,8 +30,6 @@ from etl.db import assert_isolated_test_db
 
 def test_valid_promotional_zero_price_ticket_with_voucher():
     res = classify_ticket_transaction(
-        is_anomaly=1,
-        anomaly_type="price_zero",
         qty=2,
         list_price=95_000,
         discount_amount=190_000,
@@ -41,8 +44,6 @@ def test_valid_promotional_zero_price_ticket_with_voucher():
 
 def test_loyalty_redemption_zero_price_ticket():
     res = classify_ticket_transaction(
-        is_anomaly=1,
-        anomaly_type="price_zero",
         qty=2,
         list_price=105_000,
         discount_amount=210_000,
@@ -56,8 +57,6 @@ def test_loyalty_redemption_zero_price_ticket():
 
 def test_verified_complimentary_ticket():
     res = classify_ticket_transaction(
-        is_anomaly=1,
-        anomaly_type="price_zero",
         qty=1,
         list_price=95_000,
         discount_amount=95_000,
@@ -71,8 +70,6 @@ def test_verified_complimentary_ticket():
 
 def test_100_pct_discount_without_program_evidence_is_math_matched():
     res = classify_ticket_transaction(
-        is_anomaly=1,
-        anomaly_type="price_zero",
         qty=2,
         list_price=95_000,
         discount_amount=190_000,
@@ -87,8 +84,6 @@ def test_100_pct_discount_without_program_evidence_is_math_matched():
 
 def test_zero_price_ticket_without_voucher_info():
     res = classify_ticket_transaction(
-        is_anomaly=1,
-        anomaly_type="price_zero",
         qty=2,
         list_price=95_000,
         discount_amount=9_500,
@@ -101,10 +96,8 @@ def test_zero_price_ticket_without_voucher_info():
     assert res["estimated_impact_vnd"] == 180_500.0
 
 
-def test_50_pct_discount_normal_and_mismatch_math_matched():
+def test_50_pct_discount_normal_math_matched():
     normal = classify_ticket_transaction(
-        is_anomaly=0,
-        anomaly_type=None,
         qty=2,
         list_price=100_000,
         discount_amount=100_000,
@@ -114,23 +107,9 @@ def test_50_pct_discount_normal_and_mismatch_math_matched():
     assert normal["business_status"] == "NO_ANOMALY_DETECTED"
     assert normal["estimated_impact_vnd"] == 0.0
 
-    matched = classify_ticket_transaction(
-        is_anomaly=1,
-        anomaly_type="revenue_mismatch",
-        qty=2,
-        list_price=105_000,
-        discount_amount=105_000,
-        net_amount=105_000,
-        room_capacity=120,
-    )
-    assert matched["business_status"] == "DISCOUNT_MATH_MATCHED"
-    assert matched["estimated_impact_vnd"] == 0.0
-
 
 def test_revenue_mismatch_under_and_over():
     under = classify_ticket_transaction(
-        is_anomaly=1,
-        anomaly_type="revenue_mismatch",
         qty=2,
         list_price=100_000,
         discount_amount=0,
@@ -141,8 +120,6 @@ def test_revenue_mismatch_under_and_over():
     assert under["estimated_impact_vnd"] == 50_000.0
 
     over_missing_surcharge = classify_ticket_transaction(
-        is_anomaly=1,
-        anomaly_type="revenue_mismatch",
         qty=2,
         list_price=75_000,
         discount_amount=0,
@@ -155,8 +132,6 @@ def test_revenue_mismatch_under_and_over():
     assert over_missing_surcharge["estimated_impact_vnd"] == 150_000.0
 
     over_with_surcharge = classify_ticket_transaction(
-        is_anomaly=1,
-        anomaly_type="revenue_mismatch",
         qty=2,
         list_price=75_000,
         discount_amount=0,
@@ -169,8 +144,6 @@ def test_revenue_mismatch_under_and_over():
     assert over_with_surcharge["estimated_impact_vnd"] == 0.0
 
     over_verified_error = classify_ticket_transaction(
-        is_anomaly=1,
-        anomaly_type="revenue_mismatch",
         qty=2,
         list_price=75_000,
         discount_amount=0,
@@ -184,9 +157,18 @@ def test_revenue_mismatch_under_and_over():
 
 
 def test_group_ticket_purchase_vs_invalid_qty():
+    assert GROUP_QTY_THRESHOLD == 10
+
+    normal_small = classify_ticket_transaction(
+        qty=GROUP_QTY_THRESHOLD - 1,
+        list_price=75_000,
+        discount_amount=0,
+        net_amount=75_000 * (GROUP_QTY_THRESHOLD - 1),
+        room_capacity=150,
+    )
+    assert normal_small["business_status"] == "NO_ANOMALY_DETECTED"
+
     group_ok = classify_ticket_transaction(
-        is_anomaly=1,
-        anomaly_type="qty_spike",
         qty=54,
         list_price=75_000,
         discount_amount=324_000,
@@ -196,8 +178,6 @@ def test_group_ticket_purchase_vs_invalid_qty():
     assert group_ok["business_status"] == "NEEDS_REVIEW"
 
     over_cap = classify_ticket_transaction(
-        is_anomaly=1,
-        anomaly_type="qty_spike",
         qty=180,
         list_price=75_000,
         discount_amount=0,
@@ -207,8 +187,6 @@ def test_group_ticket_purchase_vs_invalid_qty():
     assert over_cap["business_status"] == "CONFIRMED_DATA_ERROR"
 
     zero_qty = classify_ticket_transaction(
-        is_anomaly=0,
-        anomaly_type=None,
         qty=0,
         list_price=75_000,
         discount_amount=0,
@@ -220,8 +198,6 @@ def test_group_ticket_purchase_vs_invalid_qty():
 
 def test_cancelled_or_refunded_ticket():
     res = classify_ticket_transaction(
-        is_anomaly=0,
-        anomaly_type=None,
         qty=2,
         list_price=95_000,
         discount_amount=0,
@@ -246,42 +222,40 @@ def test_python_and_sql_classification_parity(isolated_db_engine):
         + s["confirmed_error_txns"]
         == s["total_txns"]
     )
-    # Sample rows from each anomaly_type + normal and verify Python == SQL
+    # Sample rows across observable regimes and verify Python classification
     with isolated_db_engine.connect() as conn:
-        samples = conn.execute(text("""
-            (SELECT t.is_anomaly, t.anomaly_type, t.qty, t.list_price, t.discount_amount,
+        samples = conn.execute(text(f"""
+            (SELECT t.qty, t.list_price, t.discount_amount,
                     t.net_amount, r.capacity, p.discount_rate, p.discount_name
              FROM cinema_dw.fact_ticket t
              JOIN cinema_dw.dim_room r ON t.room_key = r.room_key
              LEFT JOIN cinema_dw.dim_pricing p ON t.pricing_key = p.pricing_key
-             WHERE t.cinema_key = 1 AND t.is_anomaly = 0 LIMIT 5)
+             WHERE t.cinema_key = 1 AND t.net_amount > 0 AND t.qty < {GROUP_QTY_THRESHOLD} LIMIT 5)
             UNION ALL
-            (SELECT t.is_anomaly, t.anomaly_type, t.qty, t.list_price, t.discount_amount,
+            (SELECT t.qty, t.list_price, t.discount_amount,
                     t.net_amount, r.capacity, p.discount_rate, p.discount_name
              FROM cinema_dw.fact_ticket t
              JOIN cinema_dw.dim_room r ON t.room_key = r.room_key
              LEFT JOIN cinema_dw.dim_pricing p ON t.pricing_key = p.pricing_key
-             WHERE t.cinema_key = 1 AND t.anomaly_type = 'price_zero' LIMIT 5)
+             WHERE t.cinema_key = 1 AND t.net_amount = 0 AND t.list_price > 0 LIMIT 5)
             UNION ALL
-            (SELECT t.is_anomaly, t.anomaly_type, t.qty, t.list_price, t.discount_amount,
+            (SELECT t.qty, t.list_price, t.discount_amount,
                     t.net_amount, r.capacity, p.discount_rate, p.discount_name
              FROM cinema_dw.fact_ticket t
              JOIN cinema_dw.dim_room r ON t.room_key = r.room_key
              LEFT JOIN cinema_dw.dim_pricing p ON t.pricing_key = p.pricing_key
-             WHERE t.cinema_key = 1 AND t.anomaly_type = 'revenue_mismatch' LIMIT 5)
+             WHERE t.cinema_key = 1 AND ABS(t.net_amount - (t.list_price * t.qty - t.discount_amount)) > 100 LIMIT 5)
             UNION ALL
-            (SELECT t.is_anomaly, t.anomaly_type, t.qty, t.list_price, t.discount_amount,
+            (SELECT t.qty, t.list_price, t.discount_amount,
                     t.net_amount, r.capacity, p.discount_rate, p.discount_name
              FROM cinema_dw.fact_ticket t
              JOIN cinema_dw.dim_room r ON t.room_key = r.room_key
              LEFT JOIN cinema_dw.dim_pricing p ON t.pricing_key = p.pricing_key
-             WHERE t.cinema_key = 1 AND t.anomaly_type = 'qty_spike' LIMIT 5)
+             WHERE t.cinema_key = 1 AND t.qty >= {GROUP_QTY_THRESHOLD} AND t.qty <= r.capacity LIMIT 5)
         """)).mappings().all()
 
     for row in samples:
         py_res = classify_ticket_transaction(
-            is_anomaly=row["is_anomaly"],
-            anomaly_type=row["anomaly_type"],
             qty=row["qty"],
             list_price=row["list_price"],
             discount_amount=row["discount_amount"],
@@ -313,14 +287,11 @@ def test_reclassified_summary_preserves_original_research_data(isolated_db_engin
     assert res_cn01["status"] == "OK"
     s = res_cn01["summary"]
     assert s["total_showtimes"] == 4464
-    assert s["raw_anomaly_showtimes"] == 2150
-    assert s["raw_anomaly_txns"] == 3090
     assert s["needs_review_txns"] > 0
     assert s["reconciliation_txns"] > 0
     assert s["promo_info_txns"] > 0
     assert s["confirmed_error_txns"] == 0
     assert s["priority_action_txns"] == 0
-    assert s["review_required_showtimes"] < s["raw_anomaly_showtimes"]
     assert not res_cn01["showtimes"].empty
 
     with isolated_db_engine.connect() as conn:
@@ -333,3 +304,15 @@ def test_reclassified_summary_preserves_original_research_data(isolated_db_engin
 
     assert raw_after == raw_before
     assert vw_after == vw_before
+
+
+def test_evaluate_rules_vs_synthetic_labels(isolated_db_engine):
+    assert_isolated_test_db(isolated_db_engine)
+    ev = evaluate_rules_vs_synthetic_labels(isolated_db_engine, cinema_key=1)
+    assert ev["status"] == "OK"
+    assert ev["total_txns"] > 0
+    for block in [ev["overall"], *ev["by_type"].values()]:
+        assert {"tp", "fp", "fn", "precision", "recall", "f1"} <= set(block.keys())
+        assert 0.0 <= block["precision"] <= 1.0
+        assert 0.0 <= block["recall"] <= 1.0
+        assert 0.0 <= block["f1"] <= 1.0
